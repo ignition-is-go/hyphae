@@ -19,7 +19,6 @@ pub use one_stage::{
     DirectJoinProjection, JoinProjection, JoinProjectionProject, JoinedValuesPlan, LeftJoinPlan,
     RelationPlan, TupleJoinProjection,
 };
-pub use two_stage::{TwoLeftJoinMappedPlan, TwoLeftJoinPlan};
 
 /// Left-join operators returning [`MapQuery`] plan nodes.
 ///

@@ -16,8 +16,7 @@ mod router;
 mod stage_runtime;
 
 pub use declaration::{
-    CollectProject, DirectProject, JCons, JNil, JoinStage, LastStage, MapLast, OwnedIndex, Push,
-    ReplaceLastProject, SharedRelationIndex, StageList, StageProject, ThenMap, collect_matches,
+    DirectProject, JCons, JNil, JoinStage, SharedRelationIndex, StageProject, collect_matches,
     foreign_map_key, map_key,
 };
 pub use plan::JoinRegion;

@@ -194,18 +194,14 @@ pub use signal::Signal;
 pub use source::{SampleOnSourceExt, Source, WeakSource};
 pub use subscription::SubscriptionGuard;
 pub use traits::{
-    AuditExt, BufferCountExt, BufferTimeExt, CatchErrorExt, CellValue, ColdExt, CollectProject,
-    ConcatExt, CountByExt, DebounceExt, DedupedExt, DelayExt, DepNode, DirectJoinProjection,
-    DirectProject, DistinctExt, DistinctUntilChangedByExt, FilterExt, FilterMapValuesPlan,
-    FinalizeExt, FlatMapEntriesExt, ForeignKeyRelation, Gettable, GroupByExt, IdFor, IdType,
-    InnerJoinExt, JCons, JNil, JoinExt, JoinKeyFrom, JoinProjection, JoinRegion, JoinStage,
-    JoinedValuesPlan, KeyChange, LastExt, LastStage, LeftJoinExt, LeftJoinPlan, LeftSemiJoinExt,
-    MapEntriesExt, MapErrExt, MapExt, MapLast, MapOkExt, MapValuesExt, MapValuesPlan, MergeExt,
-    MergeMapExt, MultiLeftJoinExt, Mutable, OptionalRightKey, OwnedIndex, PairwiseExt,
-    ProjectCellExt, Push, ReactiveKeys, ReactiveMap, RelationPlan, ReplaceLastProject,
-    RequiredRightKey, RetryExt, RightJoinKey, SampleExt, ScanExt, SelectCellExt, SelectExt,
-    SharedRelationIndex, SkipExt, SkipWhileExt, StageList, StateMachineBuilder, StateTransitionExt,
-    SwitchMapExt, TakeExt, TakeUntilExt, TakeWhileExt, TapExt, ThenMap, ThrottleExt, TimeoutExt,
-    TryMapExt, TupleJoinProjection, TwoLeftJoinMappedPlan, TwoLeftJoinPlan, UnwrapOrExt, Watchable,
-    WatchableResult, WindowExt, WithLatestFromExt, ZipExt, join_vec,
+    AuditExt, BufferCountExt, BufferTimeExt, CatchErrorExt, CellValue, ColdExt, ConcatExt,
+    CountByExt, DebounceExt, DedupedExt, DelayExt, DepNode, DistinctExt, DistinctUntilChangedByExt,
+    FilterExt, FinalizeExt, FlatMapEntriesExt, ForeignKeyRelation, Gettable, GroupByExt, IdFor,
+    IdType, InnerJoinExt, JoinExt, JoinKeyFrom, KeyChange, LastExt, LeftJoinExt, LeftSemiJoinExt,
+    MapEntriesExt, MapErrExt, MapExt, MapOkExt, MapValuesExt, MergeExt, MergeMapExt,
+    MultiLeftJoinExt, Mutable, OptionalRightKey, PairwiseExt, ProjectCellExt, ReactiveKeys,
+    ReactiveMap, RequiredRightKey, RetryExt, RightJoinKey, SampleExt, ScanExt, SelectCellExt,
+    SelectExt, SkipExt, SkipWhileExt, StateMachineBuilder, StateTransitionExt, SwitchMapExt,
+    TakeExt, TakeUntilExt, TakeWhileExt, TapExt, ThrottleExt, TimeoutExt, TryMapExt, UnwrapOrExt,
+    Watchable, WatchableResult, WindowExt, WithLatestFromExt, ZipExt, join_vec,
 };

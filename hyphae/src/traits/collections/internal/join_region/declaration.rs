@@ -240,25 +240,6 @@ pub trait StageProject<K, Input, RightKey, RightValue, Output>: Send + Sync + 's
     fn project(&self, key: &K, input: &Input, rights: &[(RightKey, RightValue)]) -> Option<Output>;
 }
 
-/// Adapt the ordinary `(left, Vec<right>)` projection surface.
-pub struct CollectProject<F>(pub F);
-
-impl<K, Input, RightKey, RightValue, Output, F> StageProject<K, Input, RightKey, RightValue, Output>
-    for CollectProject<F>
-where
-    Input: Clone,
-    RightValue: Clone,
-    F: Fn(&K, &(Input, Vec<RightValue>)) -> Output + Send + Sync + 'static,
-{
-    fn project(&self, key: &K, input: &Input, rights: &[(RightKey, RightValue)]) -> Option<Output> {
-        let joined = (
-            input.clone(),
-            rights.iter().map(|(_, value)| value.clone()).collect(),
-        );
-        Some((self.0)(key, &joined))
-    }
-}
-
 /// Adapt a projection which consumes the indexed right matches directly.
 pub struct DirectProject<F>(pub F);
 

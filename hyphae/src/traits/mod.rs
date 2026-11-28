@@ -11,13 +11,8 @@ pub mod operators;
 
 pub use cell_value::CellValue;
 pub use collections::{
-    CollectProject, CountByExt, DirectJoinProjection, DirectProject, FilterMapValuesPlan,
-    FlatMapEntriesExt, GroupByExt, InnerJoinExt, JCons, JNil, JoinProjection,
-    JoinProjectionProject, JoinRegion, JoinStage, JoinedValuesPlan, LastStage, LeftJoinExt,
-    LeftJoinPlan, LeftSemiJoinExt, MapEntriesExt, MapLast, MapValuesExt, MapValuesPlan,
-    MultiLeftJoinExt, OwnedIndex, ProjectCellExt, Push, RelationPlan, ReplaceLastProject,
-    SelectCellExt, SelectExt, SharedRelationIndex, StageList, ThenMap, TupleJoinProjection,
-    TwoLeftJoinMappedPlan, TwoLeftJoinPlan,
+    CountByExt, FlatMapEntriesExt, GroupByExt, InnerJoinExt, LeftJoinExt, LeftSemiJoinExt,
+    MapEntriesExt, MapValuesExt, MultiLeftJoinExt, ProjectCellExt, SelectCellExt, SelectExt,
 };
 pub use dep_node::DepNode;
 pub(crate) use dep_node::sealed::Sealed as DepNodeSealed;
