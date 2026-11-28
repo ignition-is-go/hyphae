@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 static SERIAL: Mutex<()> = Mutex::new(());
 
 fn serial() -> parking_lot::MutexGuard<'static, ()> {
-    hyphae::scheduler::set_wave_threshold_for_test(4);
+    hyphae::scheduler::set_wave_threshold(4);
     SERIAL.lock()
 }
 

@@ -730,9 +730,8 @@ fn env_usize(key: &str) -> Option<usize> {
 }
 
 /// Group threshold, seeded once from `HYPHAE_WAVE_THRESHOLD` or the default.
-/// Atomic (not a plain `usize`) only so tests can force the parallel path at a
-/// small width via [`set_wave_threshold_for_test`]; the steady-state read is a
-/// single relaxed load.
+/// Atomic so [`set_wave_threshold`] can change it at runtime; the steady-state
+/// read is a single relaxed load.
 static WAVE_THRESHOLD: LazyLock<AtomicUsize> = LazyLock::new(|| {
     AtomicUsize::new(env_usize("HYPHAE_WAVE_THRESHOLD").unwrap_or(DEFAULT_WAVE_THRESHOLD))
 });
@@ -742,12 +741,16 @@ fn wave_threshold() -> usize {
     WAVE_THRESHOLD.load(Ordering::Relaxed)
 }
 
-/// Test-only knob: override the wave-parallelism group threshold at runtime so
-/// the parallelism/torn-value tests can exercise the real parallel drain path at
-/// a small width instead of the high production default. Not part of the stable
-/// API — do not rely on it outside tests.
-#[doc(hidden)]
-pub fn set_wave_threshold_for_test(groups: usize) {
+/// Set how many distinct cells a same-height wave must contain before the
+/// scheduler runs it on the shared worker pool.
+///
+/// Waves with fewer cells run sequentially on the draining thread. The value
+/// applies process-wide from the next wave on and replaces the one read from
+/// `HYPHAE_WAVE_THRESHOLD` at startup. The default is 256. Lower it when narrow
+/// waves run expensive callbacks; tests lower it to drive the parallel path at
+/// a small width. A child domain's waves, and every wave on wasm, run
+/// sequentially whatever the threshold.
+pub fn set_wave_threshold(groups: usize) {
     WAVE_THRESHOLD.store(groups, Ordering::Relaxed);
 }
 

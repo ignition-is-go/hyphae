@@ -12,7 +12,7 @@ mod domain_support;
 use domain_support::{DEADLINE, Log, ROOT_TICK_SERIAL};
 use hyphae::{
     Cell, CellMap, Gettable, Mutable, Source, Watchable, batch, interval,
-    scheduler::{Domain, set_wave_threshold_for_test},
+    scheduler::{Domain, set_wave_threshold},
 };
 
 type Seen = Log<(Option<Domain>, ThreadId)>;
@@ -142,9 +142,9 @@ fn a_root_wave_on_the_worker_pool_is_in_root() {
         .collect();
     let subscribed = seen.lock().len();
 
-    set_wave_threshold_for_test(2);
+    set_wave_threshold(2);
     batch(|| cells.iter().for_each(|cell| cell.set(1)));
-    set_wave_threshold_for_test(256);
+    set_wave_threshold(256);
 
     let delivered = domains(&seen, subscribed);
     assert_eq!(delivered.len(), cells.len());
