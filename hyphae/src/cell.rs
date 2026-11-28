@@ -313,7 +313,7 @@ impl<T, M> Cell<T, M> {
     /// # Panics
     ///
     /// Panics under the same condition as [`own`](Self::own).
-    pub fn own_keyed(&self, key: Uuid, guard: SubscriptionGuard)
+    pub(crate) fn own_keyed(&self, key: Uuid, guard: SubscriptionGuard)
     where
         T: Send + Sync + 'static,
     {
@@ -534,9 +534,8 @@ impl<T: CellValue, M: Send + Sync + 'static> Cell<T, M> {
     /// are `#[inline(never)]` so sampling profilers resolve them as distinct
     /// frames instead of folding the whole cascade into one `eq`/`notify`
     /// symbol. This costs a call on the hot path, so it is opt-in.
-    #[doc(hidden)]
     #[cfg_attr(feature = "profiling", inline(never))]
-    pub fn notify(&self, signal: Signal<T>) {
+    pub(crate) fn notify(&self, signal: Signal<T>) {
         // Don't emit anything after completion or error
         if self.inner.completed.load(Ordering::SeqCst) || self.inner.errored.load(Ordering::SeqCst)
         {
