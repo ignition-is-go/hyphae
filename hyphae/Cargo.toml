@@ -4,7 +4,7 @@ version = "3.1.12"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Reactive cells and runtime primitives for rship"
+description = "Reactive cells, maps and runtime primitives with scheduling domains"
 repository = "https://github.com/ignition-is-go/hyphae"
 
 [lints]
