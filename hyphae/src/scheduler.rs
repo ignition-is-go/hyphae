@@ -150,6 +150,21 @@
 //! reflect both sides' latest values, not a stale peek at one that hadn't
 //! updated yet.
 //!
+//! # Panics in a drain
+//!
+//! A drain runs ops other threads queued, so a subscriber's panic in it is not
+//! the drainer's by default. Every op's panic is caught, logged at error level
+//! and, in a child domain, fails that domain. The drainer's batch resumes the
+//! first one only when the wave that raised it was popped while the tick held
+//! nothing but that batch's commit and the drain's own fanout
+//! (`SharedTick::foreign` is false). That holds for every single-threaded
+//! batch, so a batch's own broken subscriber still fails loudly in it. Under
+//! cross-thread contention the check is conservative: a panic of the batch's own
+//! writes may be logged instead of resumed, but a panic of another thread's
+//! writes is never resumed into it. Delivering each panic to the thread that
+//! wrote its op is not possible: that thread may have returned before the
+//! drain ran, and coalescing merges several writers' ops into one.
+//!
 //! # Scope (Phase 0)
 //!
 //! Coalescing is last-write-wins, which is correct for **behavior** cells
@@ -209,6 +224,33 @@ thread_local! {
     /// it. A thread that holds no batch pays one load to learn it has
     /// nothing to stage.
     static OPEN_BATCH_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The tick whose wave THIS thread is running ops of, [`NO_WAVE`] when
+    /// none. A write made here is part of that drain's own work.
+    static WAVE_TICK: std::cell::Cell<u64> = const { std::cell::Cell::new(NO_WAVE) };
+}
+
+const NO_WAVE: u64 = u64::MAX;
+
+/// Whether this thread is running ops of tick `id`'s current drain.
+#[inline]
+fn in_wave_of(id: u64) -> bool {
+    WAVE_TICK.get() == id
+}
+
+/// Marks this thread as running tick `id`'s drain until dropped. Nestable: a
+/// child's drain can run inside a root wave on the same thread.
+struct InWave(u64);
+
+impl InWave {
+    fn enter(id: u64) -> Self {
+        Self(WAVE_TICK.replace(id))
+    }
+}
+
+impl Drop for InWave {
+    fn drop(&mut self) {
+        WAVE_TICK.set(self.0);
+    }
 }
 
 /// Largest staging list kept for reuse. A batch that staged more gives its
@@ -460,6 +502,12 @@ struct SharedTick {
     /// Batches that must commit together to keep a store's diffs in the
     /// order its rows were stored (see [`order`]).
     groups: Groups,
+    /// Whether the queue holds work its drainer did not write. False only
+    /// while every queued op came from the batch whose close claimed the
+    /// drain, or from that drain's own waves. A panic raised by a wave
+    /// popped while this is false belongs to the drainer's batch and is
+    /// resumed there; any other is reported and contained (see [`drain`]).
+    foreign: bool,
 }
 
 impl SharedTick {
@@ -467,6 +515,7 @@ impl SharedTick {
         Self {
             ready: ReadyQueue::new(),
             groups: Groups::default(),
+            foreign: true,
         }
     }
 
@@ -698,6 +747,9 @@ pub(crate) fn enqueue(
     }
     let height = compute_height(node);
     let coalesce = !node.no_coalesce() && !terminal;
+    if !in_wave_of(tick.id) {
+        guard.foreign = true;
+    }
     let displaced = guard.enqueue_locked(id, height, coalesce, run);
     drop(guard);
     // Captured values can own Cells whose final Drop re-enters scheduler paths.
@@ -831,6 +883,7 @@ fn run_parallel(
         split
             .into_par_iter()
             .flat_map_iter(|group| {
+                let _wave = InWave::enter(domain::ROOT_ID);
                 let _scope =
                     handing_off.then(|| (domain::propagate(None), domain::enter_root_wave()));
                 group
@@ -882,22 +935,20 @@ fn run_wave(wave: &mut Wave, tick: TickRef<'_>) -> Vec<Box<dyn std::any::Any + S
 /// The lock is dropped around every `run_wave` — a popped op's fanout (or a
 /// nested `batch`) re-enters `enqueue`/`batch` and needs the lock. Per-op
 /// panics are caught in [`run_wave`] so one buggy callback can't strand other
-/// concurrent batches' queued work; the first panic seen is returned for the
-/// caller to re-raise after the drain has fully completed.
+/// concurrent batches' queued work.
+///
+/// Every caught panic is reported: logged at error level, and a child domain
+/// fails (see [`domain::caught_panic`]). The drain returns the first panic of
+/// a wave popped while the queue held only the drainer's own work (see
+/// [`SharedTick::foreign`]), for its batch to resume once the drain has
+/// completed. A panic in work another thread wrote is not returned: that
+/// thread may have returned long ago, and the drainer did not cause it.
 ///
 /// `domain` selects the tick (`None` is root). A root drain that runs dry also
 /// distributes the deliveries it produced for child domains, one unit per
 /// child, before it releases. Every release wakes the threads waiting in
 /// [`quiesce`] for that tick.
 fn drain(domain: Option<&Arc<DomainInner>>) -> Option<Box<dyn std::any::Any + Send>> {
-    let panicked = drain_waves(domain);
-    if let Some(payload) = panicked.as_ref() {
-        domain::caught_panic(domain, "propagation", payload.as_ref());
-    }
-    panicked
-}
-
-fn drain_waves(domain: Option<&Arc<DomainInner>>) -> Option<Box<dyn std::any::Any + Send>> {
     // A drain on this thread can nest inside another's wave (a child domain's
     // drain), so the buffer is taken rather than borrowed.
     let mut wave = WAVE_BUFFER.take();
@@ -917,10 +968,12 @@ fn drain_waves_into(
     let tick = TickRef::of(domain);
     let _scope = domain::propagate_if_in_use(domain);
     let _suspended = SuspendedBatch::of(tick.id);
+    let _wave = InWave::enter(tick.id);
     let mut first_panic: Option<Box<dyn std::any::Any + Send>> = None;
     let mut waves = 0usize;
     loop {
-        {
+        // Whether the wave about to run holds only the drainer's own work.
+        let owned = {
             let mut guard = tick.queue.lock();
             // Bounded rotation: after a stint's worth of waves, hand the drain
             // off *if another batch is still open* (`depth > 0`, so a close is
@@ -944,7 +997,9 @@ fn drain_waves_into(
                 return first_panic;
             }
             if guard.pop_min_height_into(wave) {
+                let owned = !guard.foreign;
                 drop(guard);
+                owned
             } else {
                 // Under the lock, so two root drains' units reach each child
                 // in drain order.
@@ -958,10 +1013,12 @@ fn drain_waves_into(
                 tick.released.notify_all();
                 return first_panic;
             }
-        }
-        let panics = run_wave(wave, tick);
-        if first_panic.is_none() {
-            first_panic = panics.into_iter().next();
+        };
+        for payload in run_wave(wave, tick) {
+            domain::caught_panic(domain, "propagation", payload.as_ref());
+            if owned && first_panic.is_none() {
+                first_panic = Some(payload);
+            }
         }
         waves = waves.saturating_add(1);
     }
@@ -1057,6 +1114,16 @@ pub(crate) mod batching {
     /// threads' unrelated work already queued alongside this call's — and then
     /// `f`'s panic is resumed to its caller.
     ///
+    /// A panic raised while the drain runs a subscriber or operator is resumed
+    /// here only when that drain ran this batch's own writes and nothing else:
+    /// the tick was empty when this batch committed, and no other thread wrote
+    /// to it before the panicking wave began. Any other panic in the drain
+    /// belongs to work another thread wrote, which may have returned long ago.
+    /// It is logged at error level, fails a child domain (see
+    /// [`Domain::failure`](super::Domain::failure)), and the drain carries on
+    /// with the rest of the queue, so a broken subscriber never unwinds into an
+    /// unrelated caller. The subscription stays registered.
+    ///
     /// See the module docs for the deferred semantics.
     ///
     /// The batch opens on the calling thread's ambient [`Domain`](super::Domain): root unless the
@@ -1117,6 +1184,7 @@ fn begin_batch(domain: Option<&Arc<DomainInner>>) {
 fn end_batch(domain: Option<&Arc<DomainInner>>) -> Option<Box<dyn std::any::Any + Send>> {
     let tick = TickRef::of(domain);
     let mut closed = close_batch(tick.id)?;
+    let written = closed.staged.len();
     let claimed_drain = {
         let mut guard = tick.queue.lock();
         if let Some(writer) = closed.writer.as_ref() {
@@ -1124,8 +1192,18 @@ fn end_batch(domain: Option<&Arc<DomainInner>>) -> Option<Box<dyn std::any::Any 
                 .groups
                 .finish(writer, true, &mut closed.staged, &mut closed.claims);
         }
+        // The drain is this batch's own only if the queue was empty and the
+        // commit is exactly this batch's writes, none parked with or taken
+        // from a commit group.
+        let own = guard.ready.is_empty() && closed.staged.len() == written;
+        let committed = !closed.staged.is_empty();
         guard.commit(&mut closed.staged);
         let claim = !tick.state.draining(&guard) && !guard.ready.is_empty();
+        if claim {
+            guard.foreign = !own;
+        } else if committed && !in_wave_of(tick.id) {
+            guard.foreign = true;
+        }
         tick.state.close(&guard, claim);
         drop(guard);
         claim
@@ -1157,6 +1235,9 @@ fn finish_delivering(domain: Option<&Arc<DomainInner>>, writer: &Arc<Writer>) {
         let committed = !staged.is_empty();
         guard.commit(&mut staged);
         let claim = committed && !tick.state.draining(&guard);
+        if claim || (committed && !in_wave_of(tick.id)) {
+            guard.foreign = true;
+        }
         if claim {
             tick.state.set_draining(&guard, true);
         }
@@ -1189,6 +1270,7 @@ fn quiesce(domain: Option<&Arc<DomainInner>>) {
         if guard.ready.is_empty() {
             return;
         }
+        guard.foreign = true;
         tick.state.set_draining(&guard, true);
         drop(guard);
         drop(drain(domain));

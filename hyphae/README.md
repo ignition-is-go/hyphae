@@ -201,6 +201,16 @@ item one import path, changes when some map writes are delivered, and adds
 scheduling domains. Work through the list below; each item says what to change
 and what to watch for.
 
+### Expect contained panics in a shared drain
+
+A subscriber or operator that panics while another thread's `batch` close
+drains its write no longer unwinds into that unrelated `batch`. The drain logs
+the panic at error level, fails the subscriber's child domain if it has one,
+and goes on. A `batch` still resumes the panic of a drain that ran only its own
+writes, and an unbatched `set` still panics in its own synchronous cascade. If
+you relied on catching another component's panic around your own `batch`,
+watch the `hyphae` error log or the subscriber's `Domain::failure` instead.
+
 ### Remove calls to deleted API
 
 | Removed | Replacement |

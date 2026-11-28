@@ -760,9 +760,8 @@ impl<T: CellValue, M: Send + Sync + 'static> Cell<T, M> {
         };
 
         // Subscriber callbacks must not panic — see `Watchable::subscribe` docs.
-        // A panic here propagates out of the caller's `set`/`send` and halts the
-        // rest of this fanout, which is a bug in the subscriber that should surface
-        // loudly rather than be silently swallowed.
+        // A panic here halts the rest of this fanout and unwinds to whoever runs
+        // it: the writer on the synchronous path, the drain under `batch`.
         for (_subscriber_id, sub) in subs.as_slice() {
             if handing_off && let Some(child) = sub.hand_off() {
                 // A child's subscription to this root cell: the delivery
