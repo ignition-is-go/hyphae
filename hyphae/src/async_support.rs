@@ -1,9 +1,4 @@
 //! Async/await integration for hyphae.
-//!
-//! This module provides async Stream adapters for Cells, enabling use with
-//! async runtimes like tokio, async-std, or smol.
-//!
-//! Enable with the `async` feature flag.
 
 use futures_core::Stream;
 
@@ -29,6 +24,8 @@ impl<T: 'static> Stream for CellStream<T> {
 }
 
 /// Extension trait for async operations on Watchable types.
+///
+/// Enable with the `async` feature flag.
 pub trait AsyncWatchableExt<T>: Watchable<T> {
     /// Convert this watchable into an async Stream.
     ///

@@ -17,7 +17,7 @@
 //! the correct settled output is computable and checked strictly — a torn
 //! survivor (new value on one side, stale on the other) fails the assert.
 
-use hyphae::{CellMap, MapQuery, batch, traits::InnerJoinExt};
+use hyphae::{CellMap, InnerJoinExt, MapQuery, batch};
 
 const PAIRS: usize = 8;
 const ITERATIONS: i64 = 3_000;

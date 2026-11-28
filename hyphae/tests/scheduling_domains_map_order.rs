@@ -26,8 +26,8 @@ mod domain_support;
 use domain_support::{Gate, Log, ROOT_TICK_SERIAL, log_values};
 use hyphae::{
     Cell, CellImmutable, CellMap, CellSet, Gettable, GroupByExt, InnerJoinExt, JoinExt, MapDiff,
-    MapQuery, Materialize, Mutable, SelectExt, SubscriptionGuard, Watchable, cell_map::MapWrite,
-    cell_set::SetDiff, scheduler::Domain,
+    MapQuery, MapWrite, Materialize, Mutable, SelectExt, SetDiff, SubscriptionGuard, Watchable,
+    scheduler::Domain,
 };
 use parking_lot::Mutex;
 

@@ -1,33 +1,5 @@
 //! Clone-able multicast handle that subscribes upstream lazily on the first
 //! downstream install, then fans out to N consumers.
-//!
-//! [`SharedPipeline`] addresses a wide-fan-out pattern where one expensive
-//! pipeline feeds many downstream chains. Without `share()`, a caller would
-//! materialize the upstream into a [`Cell`] (one [`ArcSwap`] cache) and clone
-//! that cell N times. `SharedPipeline` removes the value-cache `ArcSwap` —
-//! emission is `(1 ArcSwap.load) + (N callback invocations)` and nothing else.
-//!
-//! # Hot-path emission cost
-//!
-//! On every emission, the share point loads its subscriber list (one
-//! [`ArcSwap::load`] — a lock-free Arc bump) and invokes each callback in turn.
-//! No mutex, no allocation, no value cache. Compared to `materialize() →
-//! clone() × N`, this saves one `ArcSwap.store` per emission per share point.
-//!
-//! # Lifecycle
-//!
-//! The share point holds the upstream subscription only while at least one
-//! consumer is installed. When the last shared subscriber drops, the upstream
-//! guard is released. Re-installing after that point is a no-op: a
-//! `SharedPipeline` that has been fully drained will not reactivate. Hold the
-//! `SharedPipeline` (or one materialized leaf) for as long as you want the
-//! shared work to keep running.
-//!
-//! # Definite-only
-//!
-//! `share()` currently requires a [`Definite`] upstream pipeline.
-//! [`Empty`](crate::pipeline::Empty) pipelines are not share-able yet — sharing
-//! a may-be-empty stream needs additional design for the seed contract.
 
 use std::sync::Arc;
 
@@ -133,6 +105,34 @@ impl<T: CellValue> SharedPipelineInner<T> {
 /// assert_eq!(m1.get(), 5 * 2 + 1);
 /// assert_eq!(m2.get(), 5 * 2 + 10);
 /// ```
+///
+/// [`SharedPipeline`] addresses a wide-fan-out pattern where one expensive
+/// pipeline feeds many downstream chains. Without `share()`, a caller would
+/// materialize the upstream into a [`Cell`] (one [`ArcSwap`] cache) and clone
+/// that cell N times. `SharedPipeline` removes the value-cache `ArcSwap` —
+/// emission is `(1 ArcSwap.load) + (N callback invocations)` and nothing else.
+///
+/// # Hot-path emission cost
+///
+/// On every emission, the share point loads its subscriber list (one
+/// [`ArcSwap::load`] — a lock-free Arc bump) and invokes each callback in turn.
+/// No mutex, no allocation, no value cache. Compared to `materialize() →
+/// clone() × N`, this saves one `ArcSwap.store` per emission per share point.
+///
+/// # Lifecycle
+///
+/// The share point holds the upstream subscription only while at least one
+/// consumer is installed. When the last shared subscriber drops, the upstream
+/// guard is released. Re-installing after that point is a no-op: a
+/// `SharedPipeline` that has been fully drained will not reactivate. Hold the
+/// `SharedPipeline` (or one materialized leaf) for as long as you want the
+/// shared work to keep running.
+///
+/// # Definite-only
+///
+/// `share()` currently requires a [`Definite`] upstream pipeline.
+/// [`Empty`](crate::pipeline::Empty) pipelines are not share-able yet — sharing
+/// a may-be-empty stream needs additional design for the seed contract.
 pub struct SharedPipeline<T: CellValue> {
     inner: Arc<SharedPipelineInner<T>>,
 }

@@ -162,7 +162,7 @@ fn hook(
     map: &CellMap<u64, u64>,
     kind: &str,
 ) -> Option<(hyphae::SubscriptionGuard, Arc<dashmap::DashMap<u64, u64>>)> {
-    use hyphae::cell_map::MapWrite;
+    use hyphae::MapWrite;
     let index = Arc::new(dashmap::DashMap::with_shard_amount(32));
     let guard = match kind {
         "noop" => map.register_write_hook(|write| {

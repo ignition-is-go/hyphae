@@ -19,10 +19,7 @@
 use std::sync::Arc;
 
 use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
-use hyphae::{
-    CellMap, MapQuery,
-    traits::{GroupByExt, LeftJoinExt, MapEntriesExt, SelectExt},
-};
+use hyphae::{CellMap, GroupByExt, LeftJoinExt, MapEntriesExt, MapQuery, SelectExt};
 
 fn safe_mod(value: usize, modulus: usize) -> usize {
     value.checked_rem(modulus).unwrap_or(0)

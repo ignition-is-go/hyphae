@@ -1,5 +1,3 @@
-#![allow(clippy::redundant_pub_crate)]
-
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},

@@ -1,90 +1,5 @@
 //! Scheduling domains: one root domain and any number of child domains, each
 //! with its own propagation tick.
-//!
-//! # Model
-//!
-//! Every cell belongs to exactly one domain, fixed at birth. A cell born
-//! outside any [`Domain::enter`] scope is a root cell, so a program that never
-//! creates a child domain runs entirely in root with the semantics described
-//! in the [scheduler module docs](super).
-//!
-//! Dependencies point one way: a child cell may read a root cell, and nothing
-//! else crosses a domain boundary. A root cell cannot depend on a child cell,
-//! and a cell cannot depend on a cell of a sibling child. Both are rejected
-//! when the dependency is constructed (see [`DomainError`]).
-//!
-//! # The boundary
-//!
-//! A subscription made inside a child scope on a root cell, a root map's diff
-//! stream or a root [`Source`](crate::Source) is a **hand-off** subscription.
-//! When the root node fans out, the delivery is not run on the writing thread.
-//! It is appended to the child's queue and the child's worker thread applies
-//! it later, in root order:
-//!
-//! - A root write made outside a `batch` hands each delivery over as its own
-//!   unit, and the child applies it eagerly. This is what a root subscriber
-//!   observes for the same write.
-//! - Every delivery produced by one root drain is handed over as one unit when
-//!   that drain finishes, and the child applies the unit as one batch on its
-//!   own tick. A child diamond fed by several root cells written in one root
-//!   batch therefore settles once, as a root diamond would, and no observer in
-//!   the child sees part of the unit.
-//!
-//! The worker finishes propagating one unit before it starts the next, so two
-//! units never coalesce. Nothing is dropped and nothing is merged. Each child
-//! receives each root write exactly once after the value its subscription was
-//! seeded with, with one exception it shares with a subscription in root: a
-//! write racing the subscription can be delivered once more after a seed that
-//! already holds it. A delivery older than the seed never arrives.
-//!
-//! A subscription is seeded from root's current value, which can be ahead of
-//! the deliveries still queued for the child's older subscriptions. Two
-//! subscriptions of one child to the same root cell agree again once the
-//! queue has drained ([`Domain::flush`]).
-//!
-//! The queue is unbounded: a child that stays slower than the root writes it
-//! reads grows it without limit (see [`Domain::pending_hand_offs`]).
-//!
-//! # Writes
-//!
-//! A thread that is running a domain's propagation — a cascade, a wave, a
-//! hand-off unit, a timer callback — may write only that domain's cells, maps
-//! and sources. A write to another domain from there panics with
-//! [`DomainError::CrossDomainWrite`] before it changes anything, because it
-//! would run the other domain's cascade inside this one's wave. The only
-//! crossing is explicit and points from root to a child: [`Domain::hand_off`]
-//! queues a closure for the child in root order. Nothing flows from a child
-//! to root or to a sibling; route such a result through code that runs
-//! outside any propagation.
-//!
-//! A thread outside every propagation may write any domain. The write runs on
-//! the written cell's tick, on the writing thread, and waits on no other
-//! domain.
-//!
-//! # Isolation
-//!
-//! Each child has its own tick queue, its own single-drainer claim and its own
-//! worker thread. A wave, a graph build or a graph drop that runs on one
-//! child's tick holds only that child's drain. Child waves never use the
-//! shared worker pool, so a wave that occupies the pool cannot hold up a
-//! child, and children run in parallel on their own threads. A timer created
-//! inside a child fires on that child's worker.
-//!
-//! # Lifetime
-//!
-//! Dropping the last owning [`Domain`] handle, or calling [`Domain::close`],
-//! closes the child: its hand-off subscriptions are removed from the root
-//! nodes, its queued units are discarded, and its worker exits.
-//!
-//! # wasm
-//!
-//! wasm has one thread, so a child domain there is logical only. It keeps its
-//! own tick, batches, ordering and write rule, and has no worker: a unit is
-//! applied on the calling thread, an eager one where it is handed off and a
-//! batched one when the root drain that produced it finishes. A child there
-//! isolates nothing.
-
-#![allow(clippy::redundant_pub_crate)]
 
 use std::{
     cell::RefCell,
@@ -264,7 +179,7 @@ static ROOT_OUTBOX: Mutex<Vec<(Arc<DomainInner>, HandOffOp)>> = Mutex::new(Vec::
 
 thread_local! {
     /// The domain cells born on this thread join, and the one a bare
-    /// [`batch`](super::batch) opens. `None` is root.
+    /// [`batch`](crate::batch) opens. `None` is root.
     static AMBIENT: RefCell<Option<Arc<DomainInner>>> = const { RefCell::new(None) };
     /// Id of the domain whose propagation this thread is running: a cascade,
     /// a wave, a hand-off unit or a timer callback. [`OUTSIDE`] otherwise.
@@ -696,7 +611,88 @@ impl Drop for Owner {
 /// obtained from [`current`](Self::current) or
 /// [`Cell::domain`](crate::Cell::domain) names the domain without owning it.
 ///
-/// See the [module docs](crate::scheduler::domain) for the model.
+/// # Model
+///
+/// Every cell belongs to exactly one domain, fixed at birth. A cell born
+/// outside any [`Domain::enter`] scope is a root cell, so a program that never
+/// creates a child domain runs entirely in root with the semantics described
+/// in the [scheduler module docs](super).
+///
+/// Dependencies point one way: a child cell may read a root cell, and nothing
+/// else crosses a domain boundary. A root cell cannot depend on a child cell,
+/// and a cell cannot depend on a cell of a sibling child. Both are rejected
+/// when the dependency is constructed (see [`DomainError`]).
+///
+/// # The boundary
+///
+/// A subscription made inside a child scope on a root cell, a root map's diff
+/// stream or a root [`Source`](crate::Source) is a **hand-off** subscription.
+/// When the root node fans out, the delivery is not run on the writing thread.
+/// It is appended to the child's queue and the child's worker thread applies
+/// it later, in root order:
+///
+/// - A root write made outside a `batch` hands each delivery over as its own
+///   unit, and the child applies it eagerly. This is what a root subscriber
+///   observes for the same write.
+/// - Every delivery produced by one root drain is handed over as one unit when
+///   that drain finishes, and the child applies the unit as one batch on its
+///   own tick. A child diamond fed by several root cells written in one root
+///   batch therefore settles once, as a root diamond would, and no observer in
+///   the child sees part of the unit.
+///
+/// The worker finishes propagating one unit before it starts the next, so two
+/// units never coalesce. Nothing is dropped and nothing is merged. Each child
+/// receives each root write exactly once after the value its subscription was
+/// seeded with, with one exception it shares with a subscription in root: a
+/// write racing the subscription can be delivered once more after a seed that
+/// already holds it. A delivery older than the seed never arrives.
+///
+/// A subscription is seeded from root's current value, which can be ahead of
+/// the deliveries still queued for the child's older subscriptions. Two
+/// subscriptions of one child to the same root cell agree again once the
+/// queue has drained ([`Domain::flush`]).
+///
+/// The queue is unbounded: a child that stays slower than the root writes it
+/// reads grows it without limit (see [`Domain::pending_hand_offs`]).
+///
+/// # Writes
+///
+/// A thread that is running a domain's propagation — a cascade, a wave, a
+/// hand-off unit, a timer callback — may write only that domain's cells, maps
+/// and sources. A write to another domain from there panics with
+/// [`DomainError::CrossDomainWrite`] before it changes anything, because it
+/// would run the other domain's cascade inside this one's wave. The only
+/// crossing is explicit and points from root to a child: [`Domain::hand_off`]
+/// queues a closure for the child in root order. Nothing flows from a child
+/// to root or to a sibling; route such a result through code that runs
+/// outside any propagation.
+///
+/// A thread outside every propagation may write any domain. The write runs on
+/// the written cell's tick, on the writing thread, and waits on no other
+/// domain.
+///
+/// # Isolation
+///
+/// Each child has its own tick queue, its own single-drainer claim and its own
+/// worker thread. A wave, a graph build or a graph drop that runs on one
+/// child's tick holds only that child's drain. Child waves never use the
+/// shared worker pool, so a wave that occupies the pool cannot hold up a
+/// child, and children run in parallel on their own threads. A timer created
+/// inside a child fires on that child's worker.
+///
+/// # Lifetime
+///
+/// Dropping the last owning [`Domain`] handle, or calling [`Domain::close`],
+/// closes the child: its hand-off subscriptions are removed from the root
+/// nodes, its queued units are discarded, and its worker exits.
+///
+/// # wasm
+///
+/// wasm has one thread, so a child domain there is logical only. It keeps its
+/// own tick, batches, ordering and write rule, and has no worker: a unit is
+/// applied on the calling thread, an eager one where it is handed off and a
+/// batched one when the root drain that produced it finishes. A child there
+/// isolates nothing.
 #[derive(Clone)]
 pub struct Domain {
     inner: Option<Arc<DomainInner>>,

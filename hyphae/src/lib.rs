@@ -118,7 +118,7 @@
 //! Query closures must be deterministic, externally side-effect-free, and
 //! nonblocking. They may run repeatedly or concurrently, and their invocation
 //! count, order, and thread are not API guarantees. Output publication remains
-//! deterministic, ordered, and synchronously settled. See [`map_query`] for
+//! deterministic, ordered, and synchronously settled. See [`MapQuery`] for
 //! exact execution, collision, teardown, completion/error, and panic contracts.
 //!
 //! Native builds may adaptively dispatch eligible join-region work to Hyphae's
@@ -127,7 +127,7 @@
 //! ## `CellMap` Quick Start
 //!
 //! ```rust
-//! use hyphae::{CellMap, MapQuery, traits::{InnerJoinExt, MapValuesExt}};
+//! use hyphae::{CellMap, MapQuery, InnerJoinExt, MapValuesExt};
 //!
 //! let users = CellMap::<String, &'static str>::new();
 //! let scores = CellMap::<String, i32>::new();
@@ -146,39 +146,35 @@
 //! ```
 
 #[macro_use]
-pub mod flat;
+mod flat;
 #[cfg(feature = "async")]
-pub mod async_support;
-pub mod cell;
-pub mod cell_map;
-pub mod cell_set;
-pub mod constructors;
-pub(crate) mod executor;
-pub mod map_query;
-pub mod nested_map;
-pub mod pipeline;
-pub(crate) mod platform;
+mod async_support;
+mod cell;
+mod cell_map;
+mod cell_set;
+mod constructors;
+mod executor;
+mod map_query;
+mod nested_map;
+mod pipeline;
+mod platform;
 #[cfg(feature = "profiling")]
 pub mod profiling;
 #[cfg(feature = "region-calibration")]
 pub mod region_calibration;
 pub mod scheduler;
-pub mod signal;
-pub mod source;
-pub mod subscription;
-pub mod traits;
-
-// Both are available on wasm: the registry is fully portable; the `server`
-// module keeps a uniform public API but its TCP transport (tokio/mio) is
-// native-only, so on wasm `start_server` returns an inert handle.
+mod signal;
+mod source;
+mod subscription;
+mod traits;
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(feature = "async")]
 pub use async_support::{AsyncWatchableExt, CellStream};
-pub use cell::{Cell, CellImmutable, CellMutable};
-pub use cell_map::{CellMap, MapDiff, WeakCellMap};
+pub use cell::{Cell, CellImmutable, CellMutable, WeakCell};
+pub use cell_map::{CellMap, MapDiff, MapWrite, WeakCellMap};
 pub use cell_set::{CellSet, SetDiff};
 pub use constructors::{
     IntervalTick, from_iter_with_delay, interval, interval_source, interval_with_elapsed,
@@ -187,9 +183,10 @@ pub use constructors::{
 pub use map_query::{MapQuery, MapQueryShareExt, SharedMapQuery};
 pub use nested_map::NestedMap;
 pub use pipeline::{
-    Definite, Empty, Materialize, Pipeline, PipelineShareExt, Seedness, SharedPipeline,
+    Definite, Empty, Materialize, Pipeline, PipelineSeed, PipelineShareExt, Seedness,
+    SharedPipeline,
 };
-pub use scheduler::batch;
+pub use scheduler::batching::batch;
 pub use signal::Signal;
 pub use source::{SampleOnSourceExt, Source, WeakSource};
 pub use subscription::SubscriptionGuard;

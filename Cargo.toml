@@ -37,6 +37,9 @@ assert_is_empty = "allow"
 # Reactive combinators and keyed signal maps nest generics deeply; the layered
 # types are the natural shape here, so don't fail the lint pipeline on them.
 type_complexity = "allow"
+# Hyphae's modules are private and their public API is re-exported at the
+# crate root, so `pub(crate)` is what marks an item as crate-internal.
+redundant_pub_crate = "allow"
 
 [workspace.dependencies]
 anyhow = "1.0.100"

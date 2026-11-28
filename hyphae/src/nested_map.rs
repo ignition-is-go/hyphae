@@ -1,20 +1,4 @@
 //! Reactive grouped view over a [`CellMap`], indexed by foreign key.
-//!
-//! `NestedMap<PK, K, V>` takes an underlying `CellMap<K, V>` and partitions its
-//! entries by a foreign-key extractor `Fn(&V) -> PK`.  It maintains a live
-//! reverse index so:
-//!
-//! - [`children_of`](NestedMap::children_of) lists the child keys under one
-//!   parent key.
-//! - [`subscribe_grouped`](NestedMap::subscribe_grouped) tags every child diff
-//!   with its parent key.
-//! - It implements [`ReactiveKeys`] and [`ReactiveMap`], so joins compose with
-//!   it exactly like they do with `CellMap`.
-//!
-//! `NestedMap` is **read-only** — writes go to the underlying `CellMap`, and
-//! the grouped view updates reactively. It is a public `ReactiveMap` and
-//! `MapQuery` source, separate from compiler-private typed relationship
-//! indexes; no naming or storage unification is implied.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -72,6 +56,22 @@ where
 ///        ├── "cust_1" → { "ord_1", "ord_3" }
 ///        └── "cust_2" → { "ord_2" }
 /// ```
+///
+/// `NestedMap<PK, K, V>` takes an underlying `CellMap<K, V>` and partitions its
+/// entries by a foreign-key extractor `Fn(&V) -> PK`.  It maintains a live
+/// reverse index so:
+///
+/// - [`children_of`](NestedMap::children_of) lists the child keys under one
+///   parent key.
+/// - [`subscribe_grouped`](NestedMap::subscribe_grouped) tags every child diff
+///   with its parent key.
+/// - It implements [`ReactiveKeys`] and [`ReactiveMap`], so joins compose with
+///   it exactly like they do with `CellMap`.
+///
+/// `NestedMap` is **read-only** — writes go to the underlying `CellMap`, and
+/// the grouped view updates reactively. It is a public `ReactiveMap` and
+/// `MapQuery` source, separate from compiler-private typed relationship
+/// indexes; no naming or storage unification is implied.
 pub struct NestedMap<PK, K, V>
 where
     PK: Hash + Eq + CellValue,

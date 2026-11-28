@@ -7,8 +7,8 @@ use std::{
 };
 
 use hyphae::{
-    Cell, CellMutable, DepNode, Gettable, Mutable, Signal, SubscriptionGuard, Watchable, batch,
-    cell::WeakCell, scheduler::no_coalesce,
+    Cell, CellMutable, DepNode, Gettable, Mutable, Signal, SubscriptionGuard, Watchable, WeakCell,
+    batch, scheduler::no_coalesce,
 };
 
 static TEST_TICK: Mutex<()> = Mutex::new(());

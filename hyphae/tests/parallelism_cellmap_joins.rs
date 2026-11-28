@@ -26,10 +26,7 @@
 //! pair, so the correct settled output is computable and checked strictly — a
 //! torn survivor fails the assert.
 
-use hyphae::{
-    CellMap, MapQuery, batch,
-    traits::{LeftJoinExt, LeftSemiJoinExt, MultiLeftJoinExt},
-};
+use hyphae::{CellMap, LeftJoinExt, LeftSemiJoinExt, MapQuery, MultiLeftJoinExt, batch};
 
 const PAIRS: usize = 8;
 const ITERATIONS: i64 = 3_000;

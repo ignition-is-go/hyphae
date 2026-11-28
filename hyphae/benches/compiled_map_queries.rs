@@ -12,8 +12,8 @@ use criterion::{BatchSize, BenchmarkId, Criterion, black_box, criterion_group, c
 #[path = "support/four_join_application_workload.rs"]
 mod four_join_application_workload;
 use hyphae::{
-    CellMap, MapQuery,
-    traits::{ForeignKeyRelation, IdFor, LeftJoinExt, MapEntriesExt, MapValuesExt, SelectExt},
+    CellMap, ForeignKeyRelation, IdFor, LeftJoinExt, MapEntriesExt, MapQuery, MapValuesExt,
+    SelectExt,
 };
 
 const ROWS: u64 = 1_000;

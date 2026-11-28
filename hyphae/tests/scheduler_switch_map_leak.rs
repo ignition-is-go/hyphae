@@ -18,8 +18,8 @@
 use std::{collections::HashMap, sync::Arc};
 
 use hyphae::{
-    CellImmutable, CellMap, Gettable, MapExt, Materialize, Signal, SwitchMapExt, Watchable, batch,
-    cell_map::WeakCellMap,
+    CellImmutable, CellMap, Gettable, MapExt, Materialize, Signal, SwitchMapExt, Watchable,
+    WeakCellMap, batch,
 };
 use parking_lot::Mutex;
 

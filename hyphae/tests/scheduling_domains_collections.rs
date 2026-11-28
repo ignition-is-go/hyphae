@@ -17,8 +17,8 @@ mod domain_support;
 use domain_support::{Gate, Log, ROOT_TICK_SERIAL};
 use hyphae::{
     Cell, CellImmutable, CellMap, CountByExt, DepNode, Gettable, GroupByExt, InnerJoinExt,
-    LeftJoinExt, MapDiff, MapEntriesExt, MapExt, MapQuery, Materialize, Mutable, SelectExt, Signal,
-    SwitchMapExt, Watchable, batch, cell_map::MapWrite, scheduler::Domain,
+    LeftJoinExt, MapDiff, MapEntriesExt, MapExt, MapQuery, MapWrite, Materialize, Mutable,
+    SelectExt, Signal, SwitchMapExt, Watchable, batch, scheduler::Domain,
 };
 
 type Row = (u32, i64);

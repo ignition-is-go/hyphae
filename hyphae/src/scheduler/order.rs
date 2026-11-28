@@ -43,8 +43,6 @@
 //! never has followers or a group, since giving it one moves it to the list
 //! first.
 
-#![allow(clippy::redundant_pub_crate)]
-
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,

@@ -1,32 +1,5 @@
 //! Clone-able multicast handle that subscribes a [`MapQuery`] upstream lazily
 //! on the first downstream install, then fans diffs out to N consumers.
-//!
-//! Mirrors [`crate::pipeline::SharedPipeline`] for value pipelines, but the
-//! signal type is [`MapDiff`] and the upstream may produce multiple
-//! [`SubscriptionGuard`]s (one per root source).
-//!
-//! # Hot-path emission cost
-//!
-//! Each upstream diff costs:
-//!  * one Mutex-acquire to apply the diff to a small in-memory snapshot
-//!    (needed so late-binding subscribers can be replayed an Initial), and
-//!  * one [`ArcSwap::load`] to pull the subscriber list, plus N callback
-//!    invocations to fan the diff out.
-//!
-//! No mutex on the subscriber list during fanout, no per-emission allocation
-//! beyond what the in-place state mutation already needs. Compared to
-//! materialize-then-clone-cell — where each shared consumer would walk the
-//! full per-key cell + `diffs_cell` pipeline — this saves the per-share-point
-//! `CellMap` allocation and most of its wiring.
-//!
-//! # Lifecycle
-//!
-//! On the first downstream install, the share point consumes the wrapped
-//! upstream plan and installs once. The returned upstream guards are kept
-//! until the last shared subscriber drops, at which point they are released.
-//! The upstream plan was consumed on first install, so a fully drained
-//! `SharedMapQuery` does not reactivate — hold the handle (or one
-//! materialized leaf) for as long as you want the shared work to run.
 
 use std::{collections::HashMap, hash::Hash, sync::Arc};
 
@@ -159,6 +132,33 @@ where
 /// happens lazily on the first downstream `materialize()` (or other install).
 /// Once installed, the upstream subscription stays live until the last
 /// shared subscriber drops.
+///
+/// Mirrors [`crate::pipeline::SharedPipeline`] for value pipelines, but the
+/// signal type is [`MapDiff`] and the upstream may produce multiple
+/// [`SubscriptionGuard`]s (one per root source).
+///
+/// # Hot-path emission cost
+///
+/// Each upstream diff costs:
+///  * one Mutex-acquire to apply the diff to a small in-memory snapshot
+///    (needed so late-binding subscribers can be replayed an Initial), and
+///  * one [`ArcSwap::load`] to pull the subscriber list, plus N callback
+///    invocations to fan the diff out.
+///
+/// No mutex on the subscriber list during fanout, no per-emission allocation
+/// beyond what the in-place state mutation already needs. Compared to
+/// materialize-then-clone-cell — where each shared consumer would walk the
+/// full per-key cell + `diffs_cell` pipeline — this saves the per-share-point
+/// `CellMap` allocation and most of its wiring.
+///
+/// # Lifecycle
+///
+/// On the first downstream install, the share point consumes the wrapped
+/// upstream plan and installs once. The returned upstream guards are kept
+/// until the last shared subscriber drops, at which point they are released.
+/// The upstream plan was consumed on first install, so a fully drained
+/// `SharedMapQuery` does not reactivate — hold the handle (or one
+/// materialized leaf) for as long as you want the shared work to run.
 pub struct SharedMapQuery<K, V>
 where
     K: CellValue + Hash + Eq,

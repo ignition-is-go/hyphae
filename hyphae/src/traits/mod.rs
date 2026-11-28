@@ -1,13 +1,13 @@
 mod cell_value;
-pub mod collections;
+pub(crate) mod collections;
 mod dep_node;
 mod foreign_key;
 mod mutable;
-pub mod reactive_keys;
-pub mod reactive_map;
+pub(crate) mod reactive_keys;
+pub(crate) mod reactive_map;
 mod watchable;
 
-pub mod operators;
+pub(crate) mod operators;
 
 pub use cell_value::CellValue;
 pub use collections::{

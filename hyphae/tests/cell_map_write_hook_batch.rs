@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use hyphae::{CellMap, batch, cell_map::MapWrite};
+use hyphae::{CellMap, MapWrite, batch};
 use parking_lot::Mutex;
 
 #[test]

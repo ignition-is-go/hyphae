@@ -119,7 +119,7 @@ where
     V: CellValue,
 {
     /// Register a hook that runs synchronously inside every change to this
-    /// map's data. See the [module docs](crate::cell_map#write-hooks) for
+    /// map's data. See [`CellMap`](crate::CellMap#write-hooks) for
     /// the full contract.
     ///
     /// Registration first replays every current entry to `hook` as a

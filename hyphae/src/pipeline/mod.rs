@@ -1,30 +1,4 @@
 //! Uncompiled reactive operation chains.
-//!
-//! A [`Pipeline`] is a recipe for a reactive computation — a chain of
-//! operators that has not yet been materialized into a [`Cell`]. Both pure
-//! transforms (`map`, `filter`, ...) and operators with install-local state
-//! (`debounce`, `buffer_count`, `join`, ...) remain lazy until this boundary.
-//! Pipelines deliberately do not implement `subscribe` or expose a public
-//! `get`: to observe output you must call `.materialize()`, which installs the
-//! required root subscriptions and returns a subscribable cell.
-//!
-//! # Seedness
-//!
-//! Pipelines carry a [`Seedness`] type marker indicating whether they have a
-//! definite initial value at the moment of materialization:
-//!
-//! - [`Definite`] — every emission is a real value of `T`. `.materialize()`
-//!   returns `Cell<T, CellImmutable>` via [`Materialize`]. Used by `map`,
-//!   `tap`, `try_map`, `map_ok`, etc.
-//! - [`Empty`] — the pipeline may swallow the synchronous-on-subscribe initial
-//!   emission (e.g. `filter` whose predicate fails on the source's initial
-//!   value). `.materialize()` returns `Cell<Option<T>, CellImmutable>` via
-//!   [`Materialize`], initialized to `None`. The cell transitions monotonically
-//!   `None → Some(T)` once the first emission lands; subsequent failures do not
-//!   revert.
-//!
-//! Operators that may swallow the initial value force `S = Empty`, and
-//! downstream operators (`map`, `tap`, ...) propagate `S` through the chain.
 
 use std::sync::{Arc, OnceLock};
 
@@ -609,6 +583,24 @@ where
 /// composed closure work. To share work across consumers, materialize once
 /// into a [`Cell`] (clone is an `Arc` bump on the multicast cache) or use
 /// [`PipelineShareExt::share`].
+///
+/// # Seedness
+///
+/// Pipelines carry a [`Seedness`] type marker indicating whether they have a
+/// definite initial value at the moment of materialization:
+///
+/// - [`Definite`] — every emission is a real value of `T`. `.materialize()`
+///   returns `Cell<T, CellImmutable>` via [`Materialize`]. Used by `map`,
+///   `tap`, `try_map`, `map_ok`, etc.
+/// - [`Empty`] — the pipeline may swallow the synchronous-on-subscribe initial
+///   emission (e.g. `filter` whose predicate fails on the source's initial
+///   value). `.materialize()` returns `Cell<Option<T>, CellImmutable>` via
+///   [`Materialize`], initialized to `None`. The cell transitions monotonically
+///   `None → Some(T)` once the first emission lands; subsequent failures do not
+///   revert.
+///
+/// Operators that may swallow the initial value force `S = Empty`, and
+/// downstream operators (`map`, `tap`, ...) propagate `S` through the chain.
 #[allow(private_bounds)]
 pub trait Pipeline<T: CellValue, S: Seedness = Definite>:
     PipelineInstall<T> + PipelineMaterialize<T, S> + Sized + Send + Sync + 'static

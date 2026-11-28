@@ -149,7 +149,7 @@ impl PassReport {
 /// the outermost resets the tally on entry and seals the [`PassReport`] on exit
 /// (including on unwind), so a panic inside `f` still leaves a clean slate.
 ///
-/// This measures whatever fanouts occur, so it composes with [`batch`]: wrap
+/// This measures whatever fanouts occur, so it composes with [`batch`](crate::batch): wrap
 /// `pass(|| batch(|| ..))` (or the reverse) and the report reflects the
 /// coalesced fanout count.
 pub fn pass<R>(f: impl FnOnce() -> R) -> R {

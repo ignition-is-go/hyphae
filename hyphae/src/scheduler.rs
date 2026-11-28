@@ -1,13 +1,13 @@
 //! Propagation scheduler — deferred, ordered, glitch-free flushes under an
-//! explicit [`batch`] boundary.
+//! explicit [`batch`](crate::batch) boundary.
 //!
-//! Outside a [`batch`] (and outside a drain), propagation takes hyphae's
+//! Outside a [`batch`](crate::batch) (and outside a drain), propagation takes hyphae's
 //! synchronous eager-push path on the writing thread.
 //!
 //! # Model
 //!
 //! Outside a batch the tick is inactive and [`Cell::notify`] runs the
-//! synchronous cascade. Inside [`batch`], each `notify` instead **enqueues** a
+//! synchronous cascade. Inside [`batch`](crate::batch), each `notify` instead **enqueues** a
 //! deferred `(write_value, fanout)` op keyed by cell id, at the cell's
 //! **height** (`1 + max(dep.height)`; sources are 0). Enqueues **coalesce**
 //! last-write-wins per cell within the tick. The queue **drains in
@@ -88,9 +88,9 @@
 //! of a program that never creates a child [`Domain`]. Each child domain has a
 //! tick of its own with the same rules, so one child's batches and drains
 //! never wait on root's or a sibling's. Everything in this module works on
-//! one domain's tick: `notify` picks it from the cell, [`batch`] from the
+//! one domain's tick: `notify` picks it from the cell, [`batch`](crate::batch) from the
 //! calling thread's ambient domain. A thread running one domain's
-//! propagation writes only that domain. See [`domain`] for the boundary
+//! propagation writes only that domain. See [`Domain`] for the boundary
 //! between root and its children.
 //!
 //! # Wave-parallel draining, cheaply
@@ -179,7 +179,7 @@ use uuid::Uuid;
 
 use crate::traits::DepNode;
 
-pub mod domain;
+pub(crate) mod domain;
 mod frontier;
 pub(crate) mod order;
 mod ready;
@@ -452,7 +452,7 @@ impl Drop for SuspendedBatch {
 /// [`TICK`], a child domain's lives in its [`DomainInner`]): height-ordered and
 /// last-write-wins-coalesced per cell (see module docs). Every thread's
 /// deferred ops share this one structure — the `Mutex` is what makes
-/// [`batch`]'s glitch-free guarantee a cross-thread one instead of a
+/// [`batch`](crate::batch)'s glitch-free guarantee a cross-thread one instead of a
 /// per-thread one that silently doesn't hold at the seams where two threads'
 /// timers/dispatch converge on a shared cell.
 struct SharedTick {
@@ -539,7 +539,7 @@ static TICK_STATE: TickState = TickState::new();
 /// after it, so no op is stranded.
 ///
 /// At most one thread drains a tick at a time; the draining bit is that
-/// mutual exclusion. A thread's outermost [`batch`] close claims the drain
+/// mutual exclusion. A thread's outermost [`batch`](crate::batch) close claims the drain
 /// only if nobody holds it and there's pending work, and the drainer clears
 /// it the instant the queue runs empty. No thread ever *parks* as a
 /// persistent drainer — draining happens in short bursts at batch-close
@@ -859,8 +859,8 @@ fn run_wave(wave: &mut Wave, tick: TickRef<'_>) -> Vec<Box<dyn std::any::Any + S
 
 /// Drain the shared queue one height-wave at a time until it is empty, then
 /// release the drain (`draining = false`) and return. Called only by the
-/// thread that claimed the drain at its outermost [`batch`] close (see
-/// [`batch`]).
+/// thread that claimed the drain at its outermost [`batch`](crate::batch) close (see
+/// [`batch`](crate::batch)).
 ///
 /// Unlike a persistent drainer, this never waits for other threads' batches
 /// to quiesce — there is no park and no "wait for the count to settle" loop,
@@ -994,7 +994,7 @@ impl Drop for NoCoalesceGuard {
 /// cell would still starve it.
 ///
 /// The stamp rides each cell for its lifetime, so it holds when the cell later
-/// fires under [`batch`], regardless of where the batch is opened. Nestable;
+/// fires under [`batch`](crate::batch), regardless of where the batch is opened. Nestable;
 /// composes with `batch` (you may open a batch inside or outside this scope).
 ///
 /// Only cells *born inside* the closure are affected — a factory registered
@@ -1012,60 +1012,66 @@ pub(crate) fn birth_no_coalesce() -> bool {
     NO_COALESCE_DEPTH.with(|d| d.get() > 0)
 }
 
-/// Run `f` as a single propagation batch.
-///
-/// Every `set`/`notify` on ANY thread while `f` runs is deferred to the one
-/// shared tick instead of cascading. None of `f`'s own writes drains before
-/// `f` (and any batch nested inside it on this thread) has fully returned.
-/// Draining any earlier would let a diamond join fire on a partial set of
-/// inputs, since the second input might not have arrived yet.
-///
-/// The batch is atomic to observers: the writes `f` makes on this thread are
-/// staged and reach the tick together when the thread's outermost batch
-/// closes, so no drain on another thread can run some of them while `f` is
-/// still running.
-///
-/// A row `f` writes to a `CellMap` or `CellSet` is stored at once, so `f`
-/// and every other thread read it back from the map before the batch closes.
-/// Its diff is part of the batch. When another thread's open batch wrote the
-/// same key, the two batches reach the tick together, once both have closed,
-/// with that key's diffs in the order the rows were stored. The one that
-/// closes first returns without waiting, and its writes are delivered when
-/// the other closes.
-///
-/// Nested `batch` calls — genuinely nested on the same thread's call stack,
-/// or a different thread racing this one — join the same shared tick rather
-/// than opening a second one. Draining is claimed at a thread's *outermost*
-/// batch close, by whichever such close
-/// finds no drain already in flight and pending work; that drain runs the
-/// queue empty in short bursts and hands off (see [`drain`]). A same-thread
-/// outermost call still observes full settlement by the time it returns
-/// (single-threaded, it always claims and fully drains its own work). A
-/// genuinely concurrent thread's close may return slightly before another
-/// thread's active drain has processed its contribution — no update is lost
-/// or reordered by this, only the instant "settled" becomes externally
-/// visible is fuzzy under real cross-thread contention that had no
-/// coordination at all before this module existed.
-///
-/// A panic inside `f` (or a nested `batch` inside it) is caught here; the
-/// close-and-drain still runs to completion — a panic must not strand other
-/// threads' unrelated work already queued alongside this call's — and then
-/// `f`'s panic is resumed to its caller.
-///
-/// See the module docs for the deferred semantics.
-///
-/// The batch opens on the calling thread's ambient [`Domain`]: root unless the
-/// call is inside a child's [`Domain::enter`] scope or one of its waves. A
-/// write to a cell of another domain is not part of the batch: it takes
-/// effect on that domain's tick at once.
-pub fn batch<R>(f: impl FnOnce() -> R) -> R {
-    match domain::ambient_child() {
-        None => batch_in(None, f),
-        Some(child) => batch_in(Some(&child), f),
+// `batch` is public only at the crate root; this module keeps it off the
+// public `scheduler` path.
+pub(crate) mod batching {
+    use super::{batch_in, domain};
+
+    /// Run `f` as a single propagation batch.
+    ///
+    /// Every `set`/`notify` on ANY thread while `f` runs is deferred to the one
+    /// shared tick instead of cascading. None of `f`'s own writes drains before
+    /// `f` (and any batch nested inside it on this thread) has fully returned.
+    /// Draining any earlier would let a diamond join fire on a partial set of
+    /// inputs, since the second input might not have arrived yet.
+    ///
+    /// The batch is atomic to observers: the writes `f` makes on this thread are
+    /// staged and reach the tick together when the thread's outermost batch
+    /// closes, so no drain on another thread can run some of them while `f` is
+    /// still running.
+    ///
+    /// A row `f` writes to a `CellMap` or `CellSet` is stored at once, so `f`
+    /// and every other thread read it back from the map before the batch closes.
+    /// Its diff is part of the batch. When another thread's open batch wrote the
+    /// same key, the two batches reach the tick together, once both have closed,
+    /// with that key's diffs in the order the rows were stored. The one that
+    /// closes first returns without waiting, and its writes are delivered when
+    /// the other closes.
+    ///
+    /// Nested `batch` calls — genuinely nested on the same thread's call stack,
+    /// or a different thread racing this one — join the same shared tick rather
+    /// than opening a second one. Draining is claimed at a thread's *outermost*
+    /// batch close, by whichever such close
+    /// finds no drain already in flight and pending work; that drain runs the
+    /// queue empty in short bursts and hands off (see [`drain`](super::drain)). A same-thread
+    /// outermost call still observes full settlement by the time it returns
+    /// (single-threaded, it always claims and fully drains its own work). A
+    /// genuinely concurrent thread's close may return slightly before another
+    /// thread's active drain has processed its contribution — no update is lost
+    /// or reordered by this, only the instant "settled" becomes externally
+    /// visible is fuzzy under real cross-thread contention that had no
+    /// coordination at all before this module existed.
+    ///
+    /// A panic inside `f` (or a nested `batch` inside it) is caught here; the
+    /// close-and-drain still runs to completion — a panic must not strand other
+    /// threads' unrelated work already queued alongside this call's — and then
+    /// `f`'s panic is resumed to its caller.
+    ///
+    /// See the module docs for the deferred semantics.
+    ///
+    /// The batch opens on the calling thread's ambient [`Domain`](super::Domain): root unless the
+    /// call is inside a child's [`Domain::enter`](super::Domain::enter) scope or one of its waves. A
+    /// write to a cell of another domain is not part of the batch: it takes
+    /// effect on that domain's tick at once.
+    pub fn batch<R>(f: impl FnOnce() -> R) -> R {
+        match domain::ambient_child() {
+            None => batch_in(None, f),
+            Some(child) => batch_in(Some(&child), f),
+        }
     }
 }
 
-/// [`batch`] on `domain`'s tick (`None` is root).
+/// [`batch`](crate::batch) on `domain`'s tick (`None` is root).
 pub(crate) fn batch_in<R>(domain: Option<&Arc<DomainInner>>, f: impl FnOnce() -> R) -> R {
     begin_batch(domain);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));

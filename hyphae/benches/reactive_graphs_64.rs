@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
 use hyphae::{
-    Cell, CellImmutable, CellMap, JoinExt, MapExt, MapQuery, Materialize, TapExt,
-    traits::{LeftJoinExt, MapEntriesExt, SelectExt},
+    Cell, CellImmutable, CellMap, JoinExt, LeftJoinExt, MapEntriesExt, MapExt, MapQuery,
+    Materialize, SelectExt, TapExt,
 };
 use seq_macro::seq;
 

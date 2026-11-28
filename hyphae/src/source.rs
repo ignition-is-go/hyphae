@@ -1,29 +1,4 @@
 //! [`Source<T>`] — a watchable event channel with no current value.
-//!
-//! `Source` is to [`Cell`](crate::Cell) as `RxJS`'s `Subject` is to `BehaviorSubject`:
-//! it has subscribers and an emit method, but does not store a "current value"
-//! and is not [`Gettable`](crate::traits::Gettable).
-//!
-//! # When to use
-//!
-//! Use `Source` for pure event/notification channels where:
-//! - Subscribers care only about *that* something happened, not the latest
-//!   stored value.
-//! - The producer fires at high rate and the per-emission `ArcSwap` drop on a
-//!   [`Cell`]'s value field is pure overhead.
-//!
-//! Concrete examples: interval ticks, clock pulses, lifecycle events.
-//!
-//! # Tradeoff vs. [`Cell`]
-//!
-//! `Source` deliberately does **not** implement [`Gettable`] or
-//! [`Watchable`](crate::traits::Watchable) (which requires `Gettable` as a
-//! supertrait). Operators that need a current value to bootstrap from — `join`,
-//! `combine_latest`, `with_latest_from`, and `.sample` *as the source side* —
-//! cannot accept a `Source` and the type system rejects it at compile time.
-//!
-//! `Source` implements [`Watchable`]'s subscribe/lifecycle surface directly via
-//! its own inherent `subscribe`/`emit`/`complete` methods.
 
 use std::{
     marker::PhantomData,
@@ -77,6 +52,31 @@ pub(crate) struct SourceInner<T> {
 /// and [`Signal::Complete`] when [`complete`](Source::complete) is called.
 /// There is no `get()` and no last-value storage — this is the entire point of
 /// `Source` vs. [`Cell`](crate::Cell).
+///
+/// `Source` is to [`Cell`](crate::Cell) as `RxJS`'s `Subject` is to `BehaviorSubject`:
+/// it has subscribers and an emit method, but does not store a "current value"
+/// and is not [`Gettable`](crate::traits::Gettable).
+///
+/// # When to use
+///
+/// Use `Source` for pure event/notification channels where:
+/// - Subscribers care only about *that* something happened, not the latest
+///   stored value.
+/// - The producer fires at high rate and the per-emission `ArcSwap` drop on a
+///   [`Cell`]'s value field is pure overhead.
+///
+/// Concrete examples: interval ticks, clock pulses, lifecycle events.
+///
+/// # Tradeoff vs. [`Cell`]
+///
+/// `Source` deliberately does **not** implement [`Gettable`] or
+/// [`Watchable`](crate::traits::Watchable) (which requires `Gettable` as a
+/// supertrait). Operators that need a current value to bootstrap from — `join`,
+/// `combine_latest`, `with_latest_from`, and `.sample` *as the source side* —
+/// cannot accept a `Source` and the type system rejects it at compile time.
+///
+/// `Source` implements [`Watchable`]'s subscribe/lifecycle surface directly via
+/// its own inherent `subscribe`/`emit`/`complete` methods.
 pub struct Source<T> {
     pub(crate) inner: Arc<SourceInner<T>>,
     _marker: PhantomData<T>,

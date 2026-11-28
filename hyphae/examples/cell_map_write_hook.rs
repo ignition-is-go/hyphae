@@ -27,7 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use hyphae::{CellMap, SubscriptionGuard, cell_map::MapWrite};
+use hyphae::{CellMap, MapWrite, SubscriptionGuard};
 
 /// A row whose equality is a deep comparison, like an entity behind
 /// `Arc<dyn Trait>` (no pointer-equality shortcut).
