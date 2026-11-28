@@ -13,9 +13,9 @@
 //! combine** whose sink peeks at a *sibling's* state while both sides run in the
 //! same wide wave — that's the shape `join`/`join_vec` had to be hardened for.
 //!
-//! **None of the twelve operators covered here is that shape.** Every one is
+//! **None of the operators covered here is that shape.** Every one is
 //! either single-input (`debounce/throttle/delay/timeout/buffer_time`/
-//! backpressure/cold/finalize/retry/audit/parallel) or a *sequential* two-input
+//! cold/finalize/retry/audit/parallel) or a *sequential* two-input
 //! composition that never combines its inputs (concat: one input is live at a
 //! time). So none is a genuine torn-value / Template-A candidate — there is no
 //! sibling state for a concurrent wave to tear. What is still worth pinning
@@ -40,8 +40,7 @@
 //!
 //! Classification (see the per-test NOTEs for detail):
 //!   - Synchronous output, fully wave-tested:   throttle (leading edge),
-//!     timeout (value pass-through), `drop_newest`,
-//!     concat, cold, finalize, retry, parallel.
+//!     timeout (value pass-through), concat, cold, finalize, retry, parallel.
 //!   - Timer-driven output, input-side wave only: debounce, delay, `buffer_time`,
 //!     audit.
 //!   - Genuine torn-value (Template-A) candidates: NONE — all are single-input
@@ -57,9 +56,8 @@ use std::{
 };
 
 use hyphae::{
-    AuditExt, BackpressureExt, BufferTimeExt, Cell, ColdExt, ConcatExt, DebounceExt, DelayExt,
-    FinalizeExt, Gettable, Materialize, Mutable, RetryExt, Signal, ThrottleExt, TimeoutExt,
-    Watchable, batch,
+    AuditExt, BufferTimeExt, Cell, ColdExt, ConcatExt, DebounceExt, DelayExt, FinalizeExt,
+    Gettable, Materialize, Mutable, RetryExt, Signal, ThrottleExt, TimeoutExt, Watchable, batch,
 };
 use parking_lot::Mutex;
 
@@ -87,7 +85,6 @@ fn index_value(index: usize) -> i64 {
 const WIDE: usize = 16;
 const TIMEOUT_ITERS: i64 = 100;
 const STRUCTURAL_ITERS: i64 = 200;
-const DROP_NEWEST_CAPACITY: usize = 8;
 
 /// Poll `settled` until it holds or `deadline` elapses; returns whether it
 /// settled. Timer-driven operators emit their output from the shared reactor
@@ -348,46 +345,6 @@ fn audit_wide_parallel_input_wave_all_fire() {
             4000 + index_value(i),
             "audit instance {i} sampled the wrong last value under a wide input wave"
         );
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Backpressure operators (synchronous pass-through — full wave-parallel output)
-// ---------------------------------------------------------------------------
-
-// NOTE: drop_newest emits synchronously when the buffer has room. Capacity is
-// kept above the single per-batch push so the value is never dropped and the
-// settled value is deterministic. Genuine wave-parallel output test.
-#[test]
-fn backpressure_drop_newest_wide_parallel_wave_correct() {
-    let _serial = scheduler_test_serial();
-    let sources: Vec<Cell<i64, _>> = (0..WIDE).map(|_| Cell::new(0i64)).collect();
-    let outs: Vec<_> = sources
-        .iter()
-        .map(|s| s.clone().drop_newest(DROP_NEWEST_CAPACITY).materialize())
-        .collect();
-
-    for it in 1..=STRUCTURAL_ITERS {
-        batch(|| {
-            for (i, s) in sources.iter().enumerate() {
-                s.set(it * 1000 + index_value(i));
-            }
-        });
-        for (i, out) in outs.iter().enumerate() {
-            // drop_newest's ArrayQueue(CAP) is never drained (see the operator's
-            // own `test_drop_newest`): after CAP accepted values it is full and
-            // every later value is dropped with no emission. So each instance
-            // passes values through for its first CAP iterations, then freezes at
-            // its CAP-th value. The wide-wave property under test is that no
-            // instance is corrupted by a concurrent sibling — each output only
-            // ever holds ITS OWN source's values, frozen at exactly the right one.
-            let expected = it.min(index_value(DROP_NEWEST_CAPACITY)) * 1000 + index_value(i);
-            assert_eq!(
-                out.get(),
-                expected,
-                "drop_newest instance {i} wrong under a wide wave (iter {it})"
-            );
-        }
     }
 }
 

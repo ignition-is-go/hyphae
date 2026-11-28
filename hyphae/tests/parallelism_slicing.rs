@@ -5,7 +5,7 @@
 //! height-ordered queue. A wave of `>= PARALLEL_WAVE_THRESHOLD` (8) same-height
 //! ops dispatches across rayon IN PARALLEL. This file pins down two distinct
 //! properties for the single-input operators in
-//! `src/traits/operators/{take,take_while,take_until,skip,skip_while,first,
+//! `src/traits/operators/{take,take_while,take_until,skip,skip_while,
 //! last,pairwise,buffer_count,window}.rs`:
 //!
 //! Template B — WIDE INDEPENDENT WAVE (expected: PASS).
@@ -40,9 +40,9 @@
 use std::sync::Arc;
 
 use hyphae::{
-    BufferCountExt, Cell, CellMutable, FirstExt, Gettable, LastExt, Materialize, Mutable,
-    PairwiseExt, Signal, SkipExt, SkipWhileExt, TakeExt, TakeUntilExt, TakeWhileExt, Watchable,
-    WindowExt, batch, scheduler::no_coalesce,
+    BufferCountExt, Cell, CellMutable, Gettable, LastExt, Materialize, Mutable, PairwiseExt,
+    Signal, SkipExt, SkipWhileExt, TakeExt, TakeUntilExt, TakeWhileExt, Watchable, WindowExt,
+    batch, scheduler::no_coalesce,
 };
 use parking_lot::Mutex;
 
@@ -335,13 +335,13 @@ fn skip_while_wide_independent_wave_each_instance_exact() {
 }
 
 #[test]
-fn first_wide_independent_wave_each_instance_exact() {
+fn take_one_wide_independent_wave_each_instance_exact() {
     let _serial = scheduler_test_serial();
 
     let sources: Vec<Cell<i64, CellMutable>> = (0..WIDE).map(|_| Cell::new(0i64)).collect();
     let cells: Vec<_> = sources
         .iter()
-        .map(|s| s.clone().first().materialize())
+        .map(|s| s.clone().take(1).materialize())
         .collect();
 
     let recv: Vec<Arc<Mutex<Vec<i64>>>> = (0..WIDE)
@@ -357,7 +357,7 @@ fn first_wide_independent_wave_each_instance_exact() {
         }));
     }
 
-    // Every instance completed at subscribe (first == take(1)); the wide wave
+    // Every instance completed at subscribe (take(1)); the wide wave
     // then delivers to already-exhausted operators, which must stay untouched.
     for i in 1..=ITERS {
         batch(|| {
@@ -371,9 +371,12 @@ fn first_wide_independent_wave_each_instance_exact() {
         assert_eq!(
             *received.lock(),
             vec![0i64],
-            "first instance {index} emitted more than the initial value under the wide wave"
+            "take(1) instance {index} emitted more than the initial value under the wide wave"
         );
-        assert!(cell.is_complete(), "first instance {index} never completed");
+        assert!(
+            cell.is_complete(),
+            "take(1) instance {index} never completed"
+        );
     }
     drop(guards);
 }

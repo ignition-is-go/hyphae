@@ -2,7 +2,6 @@
 pub(crate) use super::{CellValue, Gettable, Watchable};
 
 mod audit;
-mod backpressure;
 mod buffer_count;
 mod buffer_time;
 mod cold;
@@ -14,7 +13,6 @@ mod distinct;
 mod distinct_until_changed_by;
 mod filter;
 mod finalize;
-mod first;
 mod join;
 mod join_vec;
 mod last;
@@ -42,7 +40,6 @@ mod with_latest_from;
 mod zip;
 
 pub use audit::AuditExt;
-pub use backpressure::BackpressureExt;
 pub use buffer_count::BufferCountExt;
 pub use buffer_time::BufferTimeExt;
 pub use cold::ColdExt;
@@ -54,7 +51,6 @@ pub use distinct::DistinctExt;
 pub use distinct_until_changed_by::DistinctUntilChangedByExt;
 pub use filter::FilterExt;
 pub use finalize::FinalizeExt;
-pub use first::FirstExt;
 pub use join::JoinExt;
 pub use join_vec::join_vec;
 pub use last::LastExt;
