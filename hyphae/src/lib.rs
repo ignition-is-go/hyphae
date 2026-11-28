@@ -154,7 +154,6 @@ pub mod bounded_output;
 pub mod cell;
 pub mod cell_map;
 pub mod cell_set;
-pub mod clock;
 pub mod constructors;
 pub(crate) mod executor;
 pub mod map_query;
@@ -185,7 +184,6 @@ pub use bounded_output::BoundedOutput;
 pub use cell::{Cell, CellImmutable, CellMutable};
 pub use cell_map::{CellMap, MapDiff, WeakCellMap};
 pub use cell_set::{CellSet, SetDiff};
-pub use clock::{Clock, IntervalTickSource, MonotonicClock, Tick, TickGuard, TickSource};
 pub use constructors::{
     IntervalTick, from_iter_with_delay, interval, interval_source, interval_with_elapsed,
     interval_with_elapsed_source,
