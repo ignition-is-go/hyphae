@@ -28,9 +28,10 @@
 //!
 //! # Panic and teardown contract
 //!
-//! A panic during one application of a coordinated promoted `JoinRegion` joins
-//! sibling workers, publishes none of that failed region application's changes,
-//! clears queued/reentrant region work, and poisons all physical roots in the
+//! A panic during one application of a coordinated join, either a promoted
+//! `JoinRegion` or two consecutive key-preserving left joins, joins sibling
+//! workers, publishes none of that failed application's changes, clears
+//! queued/reentrant region work, and poisons all physical roots in the
 //! materialized query cohort. A later root callback panics with
 //! `"hyphae join region is poisoned after a prior callback panic"`.
 //! This fail-stop boundary does **not** roll back the source mutation, output or

@@ -4,8 +4,8 @@ use rustc_hash::FxHashMap;
 
 use super::{
     super::join_lifecycle::{
-        BatchedChanges, InstallRegionRights, LegacyTransaction, RegionHost, RegionRuntime,
-        RootRegistrationOrder, RuntimeStorage, install_region_runtime,
+        BatchedChanges, InstallRegionRights, RegionHost, RegionRuntime, RootRegistrationOrder,
+        RuntimeStorage, install_region_runtime,
     },
     sharded::{
         ShardedKeyedJoin, process_left_shards, process_right_shards, query_shard_count,
@@ -474,7 +474,6 @@ impl<LK, LV, RK1, RV1, JK1, MV, RK2, RV2, JK2, OV, FL1, FR1, FM1, FL2, FR2, FM2,
         TwoStageKernel<LK, LV, RK1, RV1, JK1, MV, RK2, RV2, JK2, OV, FL1, FR1, FM1, FL2, FR2, FM2>,
         LK,
         OV,
-        LegacyTransaction,
     > for TwoStageRights<First, Second>
 where
     LK: Hash + Eq + CellValue,
@@ -521,7 +520,6 @@ where
                 >,
                 LK,
                 OV,
-                LegacyTransaction,
             >,
         >,
     ) -> Vec<SubscriptionGuard> {
@@ -628,7 +626,6 @@ where
             right_roots,
             kernel,
             RootRegistrationOrder::LeftThenRights,
-            LegacyTransaction,
             TwoStageKernel::apply_left_diff,
         ),
         sink,
