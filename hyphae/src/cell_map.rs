@@ -13,8 +13,9 @@ use dashmap::{DashMap, mapref::entry::Entry};
 use parking_lot::Mutex;
 
 use crate::{
-    cell::{Cell, CellImmutable, CellMutable, WeakCell},
+    cell::{Cell, CellImmutable, CellMutable, EffectAt, WeakCell},
     pipeline::{Definite, Materialize},
+    scheduler::order::Touched,
     signal::Signal,
     subscription::SubscriptionGuard,
     traits::{CellValue, Mutable, Watchable},
@@ -570,26 +571,34 @@ where
     /// entries, then called with subsequent diffs as the map changes.
     ///
     /// Returns a guard that cancels the subscription when dropped.
+    ///
+    /// The snapshot and the diffs that follow it never overlap. A row is
+    /// stored before its diff is delivered, and the delivery can come later:
+    /// after another thread's delivery, when a batch commits, or when another
+    /// thread's drain reaches it. A row stored before the snapshot is in the
+    /// `Initial`, so its diff is not delivered to this subscriber.
     pub fn subscribe_diffs<F>(&self, callback: F) -> SubscriptionGuard
     where
         F: Fn(&MapDiff<K, V>) + Send + Sync + 'static,
     {
         let callback = Arc::new(callback);
+        let started = Arc::new(AtomicBool::new(false));
         let initializing = Arc::new(AtomicBool::new(true));
         let pending = Arc::new(Mutex::new(Vec::new()));
 
-        // Subscribe before reading the snapshot. Mutations racing construction
-        // are buffered until the snapshot has been delivered, then replayed in
+        // Subscribe before reading the snapshot, dropping every diff until
+        // `started` is set. A diff that starts after the snapshot is buffered
+        // until the snapshot has been delivered, then replayed in
         // notification order.
         let map_keepalive = self.inner.clone();
         let diffs = self.diffs().materialize();
-        let first = Arc::new(AtomicBool::new(true));
         let callback_for_diffs = callback.clone();
+        let started_for_diffs = started.clone();
         let initializing_for_diffs = initializing.clone();
         let pending_for_diffs = pending.clone();
         let guard = diffs.subscribe(move |signal| {
             let _ = &map_keepalive;
-            if first.swap(false, Ordering::SeqCst) {
+            if !started_for_diffs.load(Ordering::Acquire) {
                 return;
             }
             let Signal::Value(diff) = signal else { return };
@@ -604,7 +613,42 @@ where
             callback_for_diffs(diff.as_ref());
         });
 
-        let entries = self.collect(|key, value| (key.clone(), value.clone()));
+        // Read the snapshot as a write of every key, and deliver the start
+        // as that write's diff would be: after the diffs of every row
+        // stored before the snapshot, and before those of every row stored
+        // after it. The start sets no value, so no other subscriber sees it.
+        //
+        // A thread running another domain's propagation cannot take part in
+        // this map's write order, so there the subscription starts at once:
+        // a row whose diff is still in flight is then delivered twice.
+        let domain = self.inner.diffs_cell.inner.domain.as_ref();
+        let entries =
+            if crate::scheduler::domain::check_write(crate::scheduler::domain::id_of(domain))
+                .is_ok()
+            {
+                let diffs_cell = self.inner.diffs_cell.clone();
+                let start = move |started: Arc<AtomicBool>| {
+                    diffs_cell.set_from(EffectAt::AfterFanout, move || {
+                        started.store(true, Ordering::Release);
+                        None::<(MapDiff<K, V>, fn())>
+                    });
+                };
+                let follow_start = start.clone();
+                self.inner.order.write(
+                    domain,
+                    Touched::All,
+                    || {
+                        let entries = self.collect(|key, value| (key.clone(), value.clone()));
+                        (entries, Some(started))
+                    },
+                    |_| true,
+                    |started, _| start(started),
+                    move || Box::new(follow_start),
+                )
+            } else {
+                started.store(true, Ordering::Release);
+                self.collect(|key, value| (key.clone(), value.clone()))
+            };
         callback(&MapDiff::Initial { entries });
         loop {
             let queued = {
