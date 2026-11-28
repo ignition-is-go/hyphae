@@ -124,7 +124,7 @@ Materialize once and clone that `CellMap` when several consumers should share
 one installation.
 
 ```rust
-use hyphae::{CellMap, MapQuery, traits::{InnerJoinExt, MapValuesExt}};
+use hyphae::{CellMap, InnerJoinExt, MapQuery, MapValuesExt};
 
 let users = CellMap::<String, &'static str>::new();
 let scores = CellMap::<String, i32>::new();
@@ -196,9 +196,10 @@ For live-cell counts and memory attribution, use a heap profiler
 
 ## Migrating to Hyphae 4.0
 
-Hyphae 4.0 removes API that did nothing, changes when some map writes are
-delivered, and adds scheduling domains. Work through the list below; each item
-says what to change and what to watch for.
+Hyphae 4.0 removes API that did nothing or had no users, gives every public
+item one import path, changes when some map writes are delivered, and adds
+scheduling domains. Work through the list below; each item says what to change
+and what to watch for.
 
 ### Remove calls to deleted API
 
@@ -206,12 +207,20 @@ says what to change and what to watch for.
 | --- | --- |
 | `Cell::with_name`, `CellMap::with_name`, `Source::with_name` | Delete the call. Cells no longer store a name; the `hyphae.fanout` profiling span carries `cell.id`. |
 | `BackpressureExt::drop_oldest`, `BackpressureExt::sample_latest` | Delete the call. Both returned their input unchanged. |
+| `BackpressureExt::drop_newest` and the `BackpressureExt` trait | None. |
+| `FirstExt::first` | `take(1)`. |
+| `Clock`, `MonotonicClock`, `Tick`, `TickGuard`, `TickSource`, `IntervalTickSource` | None. Use `interval_source` for a periodic tick. |
+| `BoundedInput`, `OverflowPolicy`, `BoundedInputMetrics` | None. Write to a `Cell` or `Source` from the producer. |
+| `BoundedOutput` | None. Subscribe and send each value into a channel you own. |
+| `AsyncWatchableExt::to_stream_bounded` | `to_stream`. |
+| `NestedMap::lookup_parent` | None. |
+| `NestedMap::subscribe_parent` | `NestedMap::subscribe_grouped`, ignoring other parent keys. |
 | `interval_precise`, `interval_precise_source` | `interval`, `interval_source`. Every timer runs on the same deadline reactor. |
 | `interval_precise_with_elapsed`, `interval_precise_with_elapsed_source` | `interval_with_elapsed`, `interval_with_elapsed_source`. |
-| `IntervalTickSource::precise` | Delete the call. |
 | `ParallelCell`, `ParallelExt::parallel` | Delete the call. Wide fan-out already runs on the scheduler's worker pool. |
 | `DepNode::name`, `display_name`, `dependency_count`, `has_dependencies`, `dependency_tree`, `print_dependency_tree` | None. `DepNode` is now sealed and hidden; it is not an extension point. |
-| `SubscriptionGuard::source` | None; it is crate-private. |
+| `SubscriptionGuard::source`, `Cell::notify`, `Cell::own_keyed` | None; they are crate-private. |
+| `scheduler::set_wave_threshold_for_test` | `scheduler::set_wave_threshold`, now documented and supported. |
 | The `scheduler` Cargo feature | Delete it from `features = [...]`. The scheduler is always compiled. |
 | `HYPHAE_WAVE_THREADS` | `HYPHAE_WORKER_THREADS`. |
 | `HYPHAE_PAIR_JOIN_DELTA` | None. Pair joins always maintain row deltas. |
@@ -226,10 +235,41 @@ let tick = interval_source(Duration::from_micros(4167));
 let status = Cell::new(Status::Idle);
 ```
 
-Plan and pipeline structs such as `SelectPlan` and `FilterPipeline` take fewer
-generic arguments. Code that only uses `impl MapQuery` or `impl Materialize`
-return types is unaffected; code that names these structs must drop the key,
-value and output type arguments.
+Plan, pipeline and join-region structs such as `LeftJoinPlan`,
+`MapValuesPlan`, `JoinRegion` and `JCons` are no longer exported. Operators
+still return them, and their methods still work on the returned value, but code
+cannot name them. Write `impl MapQuery` or `impl Materialize` where a signature
+needs the type.
+
+### Import every item from the crate root
+
+Each public item now has one path. The `traits`, `operators` and `collections`
+modules and the per-type modules (`cell`, `cell_map`, `cell_set`, `signal`,
+`pipeline`, `map_query`, `source`, `subscription`, `nested_map`,
+`constructors`, `async_support`) are private. Import their items from the
+crate root.
+
+| 3.x path | 4.0 path |
+| --- | --- |
+| `hyphae::cell::WeakCell` | `hyphae::WeakCell` |
+| `hyphae::cell_map::MapWrite` | `hyphae::MapWrite` |
+| `hyphae::pipeline::PipelineSeed` | `hyphae::PipelineSeed` |
+| `hyphae::traits::CellValue`, `hyphae::traits::InnerJoinExt`, and every other `hyphae::traits::*` item | `hyphae::CellValue`, `hyphae::InnerJoinExt`, ... |
+| `hyphae::signal::Signal` and every other item of a per-type module | `hyphae::Signal`, ... |
+| `hyphae::scheduler::domain::Domain`, `hyphae::scheduler::domain::DomainError` | `hyphae::scheduler::Domain`, `hyphae::scheduler::DomainError` |
+| `hyphae::scheduler::batch` | `hyphae::batch` |
+
+`scheduler` is the one public module for general use. It holds `Domain`,
+`DomainError`, `no_coalesce` and `set_wave_threshold`. The feature-gated
+`profiling` and `region_calibration` modules stay as they are.
+
+```rust
+// 3.x
+use hyphae::{cell::WeakCell, scheduler::domain::Domain, traits::CellValue};
+
+// 4.0
+use hyphae::{CellValue, WeakCell, scheduler::Domain};
+```
 
 ### Check code that depends on delivery timing
 
@@ -247,6 +287,15 @@ value and output type arguments.
   was built from. A completed or errored inner is still rebuilt.
 - **`batch` is always available.** Default-feature builds now contain the
   scheduler, and join regions may run on the worker pool.
+
+### Expect two-join plans to fail stop after a panic
+
+A panic in a callback of two consecutive key-preserving left joins now poisons
+the materialized query, as it already did for three or more joins. The failed
+write publishes none of its changes, and every later write to any root of that
+query panics with `"hyphae join region is poisoned after a prior callback
+panic"`. In 3.x the plan kept running on the state the panic left behind.
+Rebuild the query after a callback panic.
 
 ### Adopt scheduling domains where you need isolation
 

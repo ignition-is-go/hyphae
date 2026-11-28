@@ -65,8 +65,8 @@
 //! materialization a no-op, but callers cannot rely on that implementation
 //! detail as an implicit observation boundary.
 //!
-//! See the [Hyphae 3.0 migration guide](https://github.com/ignition-is-go/hyphae/blob/main/docs/migrating-to-v3.md)
-//! for owned-input and sharing examples.
+//! Upgrading from Hyphae 3.x? See
+//! [Migrating to Hyphae 4.0](https://github.com/ignition-is-go/hyphae#migrating-to-hyphae-40).
 //!
 //! ## Combining Cells
 //!
