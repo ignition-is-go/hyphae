@@ -558,6 +558,7 @@ impl<T: CellValue, M: Send + Sync + 'static> Cell<T, M> {
             self.defer(None, signal);
             return;
         }
+        let _delivering = crate::scheduler::Delivering::enter();
         self.settle(signal);
     }
 
@@ -641,7 +642,7 @@ impl<T: CellValue, M: Send + Sync + 'static> Cell<T, M> {
             );
             return;
         }
-        let _scope = crate::scheduler::domain::propagate_if_in_use(domain);
+        let _scope = crate::scheduler::domain::enter_propagation(domain);
         deliver(Some(self));
     }
 

@@ -270,7 +270,7 @@ impl<T: CellValue> Source<T> {
         // Brief mutex acquire + Arc::clone snapshot, then iterate callbacks lock-free.
         let subs = Arc::clone(&*self.inner.subscribers.lock());
         let batched = self.inner.batched.load(Ordering::Relaxed);
-        let _scope = domains.then(|| domain::propagate(home));
+        let _scope = domain::enter_propagation(home);
         // Subscriber callbacks must not panic — same contract as Cell::notify.
         // When batched, the whole fan-out is one propagation pass so downstream
         // diamonds coalesce; otherwise each subscriber cascades eagerly (default).

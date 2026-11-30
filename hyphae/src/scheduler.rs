@@ -82,6 +82,12 @@
 //! today depends on (there was no cross-thread coordination to depend on
 //! before this).
 //!
+//! A write made outside a batch is deferred the same way when another thread
+//! has a batch open or is draining: it returns, and that thread's drain
+//! delivers it. A thread that has to read what such a write produced calls
+//! [`settle`], which blocks until every root write that returned before the
+//! call has been propagated.
+//!
 //! # Scheduling domains
 //!
 //! "Process-wide" above describes the **root domain**, which holds every cell
@@ -227,6 +233,47 @@ thread_local! {
     /// The tick whose wave THIS thread is running ops of, [`NO_WAVE`] when
     /// none. A write made here is part of that drain's own work.
     static WAVE_TICK: std::cell::Cell<u64> = const { std::cell::Cell::new(NO_WAVE) };
+    /// Whether THIS thread is inside a delivery: an eager cascade, a drain or
+    /// a child worker's unit. Kept in every program, unlike [`domain`]'s
+    /// record of which domain is propagating, which starts with the first
+    /// child domain. [`settle`] and [`Domain::flush`] refuse to wait on a
+    /// thread that is delivering.
+    static ACTIVITY: std::cell::Cell<Activity> = const { std::cell::Cell::new(Activity::Idle) };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Activity {
+    Idle,
+    Delivering,
+}
+
+/// Marks this thread as delivering until dropped. Held by the outermost
+/// delivery on the thread only.
+pub(crate) struct Delivering(());
+
+impl Delivering {
+    /// `None` when this thread is already delivering.
+    // NOTE(ts): a delivery nested in another only reads the mark. Counting
+    // depth instead makes every level of a cascade wait for the previous
+    // level's store, which measured 1 to 3% on `runtime_baseline`'s
+    // 128-cell `deep_chain`.
+    #[inline]
+    pub(crate) fn enter() -> Option<Self> {
+        match ACTIVITY.get() {
+            Activity::Idle => {
+                ACTIVITY.set(Activity::Delivering);
+                Some(Self(()))
+            }
+            Activity::Delivering => None,
+        }
+    }
+}
+
+impl Drop for Delivering {
+    #[inline]
+    fn drop(&mut self) {
+        ACTIVITY.set(Activity::Idle);
+    }
 }
 
 const NO_WAVE: u64 = u64::MAX;
@@ -508,6 +555,11 @@ struct SharedTick {
     /// popped while this is false belongs to the drainer's batch and is
     /// resumed there; any other is reported and contained (see [`drain`]).
     foreign: bool,
+    /// How many times a drain has released this tick with nothing queued.
+    /// Every op committed before such a release has run, so a thread waiting
+    /// in [`quiesce`] is done at the first one after it began, however busy
+    /// the tick is again by the time it looks.
+    dry: u64,
 }
 
 impl SharedTick {
@@ -516,6 +568,7 @@ impl SharedTick {
             ready: ReadyQueue::new(),
             groups: Groups::default(),
             foreign: true,
+            dry: 0,
         }
     }
 
@@ -741,7 +794,7 @@ pub(crate) fn enqueue(
     // hint can't strand an op in a queue nobody will drain.
     if !tick.state.active() {
         drop(guard);
-        let _scope = domain::propagate_if_in_use(domain);
+        let _scope = domain::enter_propagation(domain);
         run();
         return;
     }
@@ -884,6 +937,7 @@ fn run_parallel(
             .into_par_iter()
             .flat_map_iter(|group| {
                 let _wave = InWave::enter(domain::ROOT_ID);
+                let _delivering = Delivering::enter();
                 let _scope =
                     handing_off.then(|| (domain::propagate(None), domain::enter_root_wave()));
                 group
@@ -966,7 +1020,7 @@ fn drain_waves_into(
     wave: &mut Wave,
 ) -> Option<Box<dyn std::any::Any + Send>> {
     let tick = TickRef::of(domain);
-    let _scope = domain::propagate_if_in_use(domain);
+    let _scope = domain::enter_propagation(domain);
     let _suspended = SuspendedBatch::of(tick.id);
     let _wave = InWave::enter(tick.id);
     let mut first_panic: Option<Box<dyn std::any::Any + Send>> = None;
@@ -1005,6 +1059,7 @@ fn drain_waves_into(
                 // in drain order.
                 let handed_off =
                     (tick.child.is_none() && domain::in_use()).then(domain::flush_root_outbox);
+                guard.dry = guard.dry.saturating_add(1);
                 tick.state.set_draining(&guard, false);
                 drop(guard);
                 if let Some(handed_off) = handed_off {
@@ -1252,15 +1307,23 @@ fn finish_delivering(domain: Option<&Arc<DomainInner>>, writer: &Arc<Writer>) {
     }
 }
 
-/// Block until `domain`'s tick has no drain in flight and no queued op,
-/// draining it on this thread whenever nobody else is. Every write committed
-/// to the tick before the call has then been propagated. Returns early for a
-/// closed child domain.
+/// Block until every write committed to `domain`'s tick before the call has
+/// been propagated, draining the tick on this thread whenever nobody else is.
+/// Returns early for a closed child domain.
+///
+/// The wait ends when the tick is found idle and empty, or at the first drain
+/// that releases it empty after the call, whichever comes first. It does not
+/// wait for writes committed later, so writers that keep the tick busy cannot
+/// hold the caller.
 fn quiesce(domain: Option<&Arc<DomainInner>>) {
     let tick = TickRef::of(domain);
+    let mut guard = tick.queue.lock();
+    let propagated_at = guard.dry.saturating_add(1);
     loop {
-        let mut guard = tick.queue.lock();
         if tick.child.is_some_and(|child| child.is_closed()) {
+            return;
+        }
+        if guard.dry >= propagated_at {
             return;
         }
         if tick.state.draining(&guard) {
@@ -1274,5 +1337,116 @@ fn quiesce(domain: Option<&Arc<DomainInner>>) {
         tick.state.set_draining(&guard, true);
         drop(guard);
         drop(drain(domain));
+        guard = tick.queue.lock();
     }
+}
+
+/// Whether the calling thread is delivering a write to subscribers right now.
+///
+/// True for as long as a subscriber or operator callback runs because of a
+/// write, on the thread that runs it:
+///
+/// - **Inside an eager cascade.** A callback called because a cell, map or
+///   [`Source`](crate::Source) was written outside a batch.
+/// - **Inside a drain.** A callback called while a batch's writes, or writes
+///   deferred to the tick, are propagated, on whichever thread drains, the
+///   shared worker pool's threads included.
+/// - **Inside a child domain's unit.** Everything a child's worker runs.
+///
+/// False on a thread that is doing none of that. That includes the closure
+/// of a [`batch`](crate::batch) before the batch closes, and the callback a new subscription
+/// gets with the current value when it is made outside a delivery.
+///
+/// This is tracked in every program and needs no child [`Domain`], unlike
+/// [`Domain::propagating`], which says which domain and starts tracking with
+/// the first child. A thread that is delivering must not wait for propagation:
+/// [`settle`] refuses there and [`Domain::flush`] panics.
+#[must_use]
+pub fn delivering() -> bool {
+    ACTIVITY.get() == Activity::Delivering
+}
+
+/// Why [`settle`] did not wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettleError {
+    /// The calling thread is [`delivering`]. The propagation it would wait
+    /// for is its own, or one that may be waiting for a lock its delivery
+    /// holds.
+    Delivering,
+    /// The calling thread holds an open root [`batch`](crate::batch). The
+    /// writes it made in that batch are propagated only when the batch
+    /// closes, which waiting here would never let happen.
+    OpenBatch,
+}
+
+impl std::fmt::Display for SettleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Delivering => {
+                "`settle` cannot wait on a thread that is delivering a write, which it would wait \
+                 for"
+            }
+            Self::OpenBatch => {
+                "`settle` cannot wait on a thread that holds an open root batch, whose writes are \
+                 propagated only when it closes"
+            }
+        })
+    }
+}
+
+impl std::error::Error for SettleError {}
+
+/// Block until every root write that returned before the call has been
+/// propagated: its value is stored and every cell derived from it and every
+/// subscriber it reaches has been updated.
+///
+/// A write made outside a [`batch`](crate::batch) returns before it is delivered whenever
+/// another thread has a root batch open or is draining root, and that
+/// thread's drain delivers it later. A `batch` that closes while another
+/// thread drains returns before its writes are delivered in the same way.
+/// `settle` is how a thread waits for those writes, its own included, so
+/// that what it reads next reflects them.
+///
+/// The calling thread waits while another thread drains root, and drains
+/// root itself when nobody is. It returns at the first moment every write
+/// committed before the call has been propagated. Writes other threads make
+/// during the call do not extend the wait. When nothing is pending it costs
+/// one uncontended lock.
+///
+/// It needs no child [`Domain`], starts no thread, and costs a program that
+/// never calls it nothing.
+///
+/// # What it does not wait for
+///
+/// - A write made inside a batch another thread still holds open. It is
+///   propagated when that batch closes.
+/// - A map or set write that follows another thread's write to the same key.
+///   It is not in root's propagation until that thread's batch closes, or
+///   its delivery returns when it wrote outside a batch.
+/// - Anything a child domain does with a root write. Root hands the write to
+///   the child before `settle` returns; [`Domain::flush`] on that child
+///   waits for the child to apply it.
+/// - Work an operator or subscriber does later or elsewhere: a timer-driven
+///   operator such as `debounce` or `delay`, or a callback that sends the
+///   value to another thread.
+///
+/// The caller must not hold a lock that a subscriber or operator callback
+/// takes: the drain this waits for, or runs, would block on it.
+///
+/// # Errors
+///
+/// Returns without waiting, and without having changed anything:
+///
+/// - [`SettleError::Delivering`] on a thread that is [`delivering`], whatever
+///   domain it delivers for.
+/// - [`SettleError::OpenBatch`] on a thread that holds an open root batch.
+pub fn settle() -> Result<(), SettleError> {
+    if delivering() {
+        return Err(SettleError::Delivering);
+    }
+    if holds_open_batch(domain::ROOT_ID) {
+        return Err(SettleError::OpenBatch);
+    }
+    quiesce(None);
+    Ok(())
 }

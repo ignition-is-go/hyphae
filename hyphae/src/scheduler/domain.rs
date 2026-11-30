@@ -335,6 +335,7 @@ pub(crate) fn enter(domain: Option<&Arc<DomainInner>>) -> AmbientScope {
 /// Marks this thread as running `domain`'s propagation until dropped, with
 /// `domain` as its ambient domain.
 pub(crate) struct PropagationScope {
+    _delivering: Option<super::Delivering>,
     _ambient: AmbientScope,
     previous: u64,
     domain: Option<Arc<DomainInner>>,
@@ -356,16 +357,27 @@ pub(crate) fn propagate(domain: Option<&Arc<DomainInner>>) -> PropagationScope {
         .try_with(|propagating| propagating.replace(id_of(domain)))
         .unwrap_or(OUTSIDE);
     PropagationScope {
+        _delivering: super::Delivering::enter(),
         _ambient: enter(domain),
         previous,
         domain: domain.cloned(),
     }
 }
 
-/// [`propagate`], skipped entirely while no child domain exists.
+/// A delivery this thread is inside until dropped: the thread is marked as
+/// delivering, and once a child domain exists `domain` is recorded as the one
+/// it propagates.
+pub(crate) struct Propagation {
+    _delivering: Option<super::Delivering>,
+    _tracked: Option<PropagationScope>,
+}
+
 #[inline]
-pub(crate) fn propagate_if_in_use(domain: Option<&Arc<DomainInner>>) -> Option<PropagationScope> {
-    in_use().then(|| propagate(domain))
+pub(crate) fn enter_propagation(domain: Option<&Arc<DomainInner>>) -> Propagation {
+    Propagation {
+        _delivering: super::Delivering::enter(),
+        _tracked: in_use().then(|| propagate(domain)),
+    }
 }
 
 /// Marks this thread as running a root drain op until dropped.
@@ -952,7 +964,9 @@ impl Domain {
 
     /// Block until this domain has applied and propagated every root write
     /// that returned before the call, and everything else queued for its
-    /// worker by then. Returns at once for root and for a closed domain.
+    /// worker by then. Returns at once for root, which has no worker: use
+    /// [`settle`](super::settle) to wait for root's own propagation. A closed
+    /// domain waits for root's propagation only.
     ///
     /// The calling thread first waits for root's propagation to finish, and
     /// runs it itself if no other thread is.
@@ -964,16 +978,14 @@ impl Domain {
     ///
     /// # Panics
     ///
-    /// Panics if the calling thread is running any domain's propagation: the
-    /// propagation it would wait for is its own.
+    /// Panics on a child domain if the calling thread is
+    /// [`delivering`](super::delivering): the propagation it would wait for is
+    /// its own.
     pub fn flush(&self) {
         let Some(domain) = self.inner.as_ref() else {
             return;
         };
-        if PROPAGATING
-            .try_with(std::cell::Cell::get)
-            .is_ok_and(|from| from != OUTSIDE)
-        {
+        if super::delivering() {
             reject(DomainError::WaitInsidePropagation);
         }
         super::quiesce(None);

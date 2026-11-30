@@ -292,6 +292,11 @@ use hyphae::{CellValue, WeakCell, scheduler::Domain};
   that follows another thread's delivery to the same key may return before it
   is delivered. Wait on the cell or call `Domain::flush` instead of assuming a
   write has propagated when it returns.
+- **A write can return before it is delivered.** A write made outside a batch
+  while another thread has a batch open, or is draining, is delivered by that
+  thread's drain after the write has returned. `hyphae::scheduler::settle()`
+  blocks until every root write that returned before the call has been
+  propagated. It needs no child domain.
 - **`switch_map` keeps its inner for an equal outer value.** It no longer calls
   its closure or re-emits when the outer value equals the one the current inner
   was built from. A completed or errored inner is still rebuilt.
