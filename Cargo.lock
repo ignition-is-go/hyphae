@@ -2029,27 +2029,6 @@ dependencies = [
 
 [[package]]
 name = "hyphae"
-version = "3.1.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f032da105f8b60b47afe176e7cfef5d6905857895915efc4703cc281bbdb762b"
-dependencies = [
- "anyhow",
- "arc-swap",
- "crossbeam",
- "dashmap",
- "getrandom 0.3.4",
- "gloo-timers",
- "log",
- "parking_lot",
- "rayon",
- "rustc-hash",
- "uuid",
- "wasm-bindgen-futures",
- "web-time",
-]
-
-[[package]]
-name = "hyphae"
 version = "4.0.0"
 dependencies = [
  "anyhow",
@@ -2078,14 +2057,14 @@ version = "4.0.0"
 dependencies = [
  "flume 0.11.1",
  "gpui-unofficial",
- "hyphae 3.1.12",
+ "hyphae",
 ]
 
 [[package]]
 name = "hyphae-leptos"
 version = "4.0.0"
 dependencies = [
- "hyphae 4.0.0",
+ "hyphae",
  "leptos",
 ]
 
