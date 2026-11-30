@@ -1,9 +1,4 @@
 //! Async/await integration for hyphae.
-//!
-//! This module provides async Stream adapters for Cells, enabling use with
-//! async runtimes like tokio, async-std, or smol.
-//!
-//! Enable with the `async` feature flag.
 
 use futures_core::Stream;
 
@@ -29,6 +24,8 @@ impl<T: 'static> Stream for CellStream<T> {
 }
 
 /// Extension trait for async operations on Watchable types.
+///
+/// Enable with the `async` feature flag.
 pub trait AsyncWatchableExt<T>: Watchable<T> {
     /// Convert this watchable into an async Stream.
     ///
@@ -58,29 +55,6 @@ pub trait AsyncWatchableExt<T>: Watchable<T> {
         Self: Clone + Send + Sync + 'static,
     {
         let (sender, receiver) = flume::unbounded();
-
-        let guard = self.subscribe(move |signal| {
-            if let Signal::Value(value) = signal {
-                let _ = sender.send((**value).clone());
-            }
-        });
-
-        CellStream {
-            receiver: receiver.into_stream(),
-            _guard: guard,
-        }
-    }
-
-    /// Convert this watchable into a bounded async Stream.
-    ///
-    /// If the consumer is slower than the producer and the buffer fills,
-    /// the sender will block (applying backpressure to notify calls).
-    fn to_stream_bounded(&self, capacity: usize) -> CellStream<T>
-    where
-        T: Clone + Send + Sync + 'static,
-        Self: Clone + Send + Sync + 'static,
-    {
-        let (sender, receiver) = flume::bounded(capacity);
 
         let guard = self.subscribe(move |signal| {
             if let Signal::Value(value) = signal {
@@ -148,32 +122,6 @@ mod tests {
         assert_eq!(
             Pin::new(&mut stream).poll_next(&mut cx),
             Poll::Ready(Some(1))
-        );
-    }
-
-    #[test]
-    fn test_to_stream_bounded() {
-        let cell = Cell::new(0);
-        let mut stream = cell.to_stream_bounded(2);
-
-        let waker = noop_waker();
-        let mut cx = Context::from_waker(&waker);
-
-        // Consume initial value
-        let _ = Pin::new(&mut stream).poll_next(&mut cx);
-
-        // Set values
-        cell.set(1);
-        cell.set(2);
-
-        // Should get both values
-        assert_eq!(
-            Pin::new(&mut stream).poll_next(&mut cx),
-            Poll::Ready(Some(1))
-        );
-        assert_eq!(
-            Pin::new(&mut stream).poll_next(&mut cx),
-            Poll::Ready(Some(2))
         );
     }
 }

@@ -14,11 +14,15 @@ pub trait Gettable<T> {
 pub trait Watchable<T>: Clone + Gettable<T> + DepNode + Sized + Send + Sync + 'static {
     /// Subscribe to all signals (values, completion, errors). Returns a guard that unsubscribes when dropped.
     ///
-    /// The callback must not panic. `Cell::notify` walks subscribers in order and does not
-    /// isolate panics — a panicking subscriber propagates out of the `set`/`send` call that
-    /// triggered the notification and prevents later subscribers in the same fanout from
-    /// observing the signal, leaving the reactive graph in a partially-updated state. Keep
-    /// subscribers pure and fast; handle expected errors inside the callback.
+    /// The callback must not panic. A fanout walks subscribers in order and does not
+    /// isolate panics: a panicking subscriber stops later subscribers in the same fanout
+    /// from observing the signal, leaving the reactive graph in a partially-updated state.
+    /// Where the panic surfaces depends on who ran the fanout. A write propagated
+    /// synchronously panics in the `set`/`send` call that made it. A write deferred to a
+    /// [`batch`](crate::batch) drain panics in that batch only when the drain ran nothing
+    /// but the batch's own writes; otherwise the drain logs the panic at error level and
+    /// carries on, so it never reaches a caller on another thread. Keep subscribers pure and
+    /// fast; handle expected errors inside the callback.
     fn subscribe(&self, callback: impl Fn(&Signal<T>) + Send + Sync + 'static)
     -> SubscriptionGuard;
 

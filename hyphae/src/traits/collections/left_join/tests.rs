@@ -204,6 +204,65 @@ fn coordinated_two_join_region_preserves_batched_updates() {
 }
 
 #[test]
+#[allow(clippy::panic)]
+fn coordinated_two_join_region_fails_stop_after_a_callback_panic() {
+    use crate::map_query::compiler::QUERY_POISONED_MESSAGE;
+
+    const PANICKING_RIGHT: i32 = -1;
+
+    let left = CellMap::<u64, (u64, i32)>::new();
+    let right1 = CellMap::<u64, (u64, i32)>::new();
+    let right2 = CellMap::<u64, (u64, i32)>::new();
+    let output = left
+        .clone()
+        .left_join_by(right1.clone(), |_, row| row.0, |_, row| row.0)
+        .map_joined_values(|_, left, matches| {
+            (
+                left.0,
+                left.1 + matches.iter().map(|(_, row)| row.1).sum::<i32>(),
+            )
+        })
+        .left_join_by(right2.clone(), |_, row| row.0, |_, row| row.0)
+        .map_joined_values(|_, middle, matches| {
+            assert!(
+                matches.iter().all(|(_, row)| row.1 != PANICKING_RIGHT),
+                "second-stage projection failed"
+            );
+            middle.1 + matches.iter().map(|(_, row)| row.1).sum::<i32>()
+        })
+        .materialize();
+
+    left.insert(1, (7, 10));
+    right1.insert(11, (7, 3));
+    assert_eq!(output.get_value(&1), Some(13));
+
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        right2.insert(21, (7, PANICKING_RIGHT));
+    }));
+    assert!(failed.is_err(), "the projection panic reaches the writer");
+    assert_eq!(output.get_value(&1), Some(13));
+
+    // Every root of the cohort, not only the one whose callback failed, now
+    // refuses to run on the torn join state.
+    let writes: [Box<dyn Fn() -> Option<(u64, i32)>>; 3] = [
+        Box::new(|| left.insert(2, (7, 20))),
+        Box::new(|| right1.insert(12, (7, 4))),
+        Box::new(|| right2.insert(22, (7, 5))),
+    ];
+    for write in writes {
+        let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(write)) else {
+            panic!("a poisoned two-join plan accepted a later write");
+        };
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&QUERY_POISONED_MESSAGE)
+        );
+    }
+    assert_eq!(output.get_value(&1), Some(13));
+    assert_eq!(output.get_value(&2), None);
+}
+
+#[test]
 fn coordinated_two_join_region_repartitions_updates_between_joins() {
     let left = CellMap::<u64, (u64, i32)>::new();
     let right1 = CellMap::<u64, (u64, u64, i32)>::new();
@@ -375,7 +434,6 @@ fn right_changes_publish_impacted_left_rows_in_insertion_order() {
     assert_eq!(keys, vec![9, 3, 7]);
 }
 
-#[cfg(feature = "scheduler")]
 #[test]
 fn large_parallel_join_batch_settles_synchronously_in_input_order() {
     const ROWS: u64 = 10_000;
@@ -815,7 +873,6 @@ fn repeated_optional_fk_relationship_tracks_some_none_transitions() {
     assert_eq!(joined.get_value(&"u1".to_string()), Some((0, 0)));
 }
 
-#[cfg(feature = "scheduler")]
 #[test]
 fn large_sharded_optional_fk_batch_omits_absent_routes() {
     const ROWS: usize = 66_000;

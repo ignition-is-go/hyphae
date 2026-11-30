@@ -1,5 +1,20 @@
 use std::{hash::Hash, marker::PhantomData, sync::Arc};
 
+use super::{
+    super::join_lifecycle::{
+        InstallRegionRights, RegionHost, RegionRuntime, RootRegistrationOrder,
+        install_region_runtime,
+    },
+    declaration::{
+        DirectProject, IndexPolicy, JCons, JNil, JoinStage, LastStage, MapLast, Push,
+        ReplaceLastProject, SharedRelationIndex, StageList, StageProject, collect_matches,
+        foreign_map_key, map_key,
+    },
+    router::{Here, RegionRouter, RightRoot, There},
+    stage_runtime::{
+        EmptyShardRuntime, HeadInputSnapshot, RuntimeStageCost, RuntimeStages, StageRuntimeState,
+    },
+};
 use crate::{
     cell_map::MapDiff,
     map_query::{
@@ -10,22 +25,6 @@ use crate::{
     subscription::SubscriptionGuard,
     traits::{
         CellValue, ForeignKeyRelation, IdFor, OptionalRightKey, RequiredRightKey, RightJoinKey,
-    },
-};
-
-use super::{
-    super::join_lifecycle::{
-        FailStopTransaction, InstallRegionRights, RegionHost, RegionRuntime, RootRegistrationOrder,
-        TransactionPolicy, install_region_runtime,
-    },
-    declaration::{
-        DirectProject, IndexPolicy, JCons, JNil, JoinStage, LastStage, MapLast, Push,
-        ReplaceLastProject, SharedRelationIndex, StageList, StageProject, collect_matches,
-        foreign_map_key, map_key,
-    },
-    router::{Here, RegionRouter, RightRoot, There},
-    stage_runtime::{
-        EmptyShardRuntime, HeadInputSnapshot, RuntimeStageCost, RuntimeStages, StageRuntimeState,
     },
 };
 
@@ -103,7 +102,6 @@ where
                 Current,
                 R::Key,
                 Rel::Child,
-                K,
                 (Current, Vec<Rel::Child>),
                 fn(&K, &Current) -> K,
                 OptionalRightKey<fn(&R::Key, &Rel::Child) -> Option<K>>,
@@ -127,7 +125,6 @@ where
                 Current,
                 R::Key,
                 Rel::Child,
-                K,
                 (Current, Vec<Rel::Child>),
                 fn(&K, &Current) -> K,
                 OptionalRightKey<fn(&R::Key, &Rel::Child) -> Option<K>>,
@@ -164,7 +161,6 @@ where
                 Current,
                 RK,
                 RV,
-                JK,
                 (Current, Vec<RV>),
                 FL,
                 RequiredRightKey<FR>,
@@ -188,7 +184,6 @@ where
                 Current,
                 RK,
                 RV,
-                JK,
                 (Current, Vec<RV>),
                 FL,
                 RequiredRightKey<FR>,
@@ -229,11 +224,11 @@ where
     fn split(self, cx: &CompileContext) -> (Self::Runtime, Self::Rights);
 }
 
-struct RightPlan<Right, Tail, Location, RK, RV, JK, Policy, Binding> {
+struct RightPlan<Right, Tail, Location, JK, Policy, Binding> {
     right: Right,
     tail: Tail,
     binding: Option<Binding>,
-    _types: PhantomData<fn() -> (Location, RK, RV, JK, Policy)>,
+    _types: PhantomData<fn() -> (Location, JK, Policy)>,
 }
 
 impl<K, Input, Location> SplitStages<K, Input, Location> for JNil
@@ -252,7 +247,7 @@ where
 impl<Right, Tail, K, Input, RK, RV, JK, Output, LeftKey, RightKeyFn, Project, Policy, Location>
     SplitStages<K, Input, Location>
     for JCons<
-        JoinStage<Right, K, Input, RK, RV, JK, Output, LeftKey, RightKeyFn, Project, Policy>,
+        JoinStage<Right, K, Input, RK, RV, Output, LeftKey, RightKeyFn, Project, Policy>,
         Tail,
     >
 where
@@ -284,7 +279,7 @@ where
         >,
         Tail::Runtime,
     >;
-    type Rights = RightPlan<Right, Tail::Rights, Location, RK, RV, JK, Policy, Policy::Binding>;
+    type Rights = RightPlan<Right, Tail::Rights, Location, JK, Policy, Policy::Binding>;
 
     fn split(self, cx: &CompileContext) -> (Self::Runtime, Self::Rights) {
         let JoinStage {
@@ -316,24 +311,23 @@ where
 /// Installs right roots in stage order. Each callback enters the shared state
 /// at its own `Here`/`There` location and emits only changes at the end of the
 /// complete runtime spine.
-impl<State, K, Output, Tx> InstallRegionRights<State, K, Output, Tx> for JNil
+impl<State, K, Output> InstallRegionRights<State, K, Output> for JNil
 where
     K: Hash + Eq + CellValue,
     Output: CellValue,
-    Tx: TransactionPolicy<State>,
 {
     fn install(
         self,
         _cx: &mut CompileContext,
-        _host: &Arc<RegionHost<State, K, Output, Tx>>,
+        _host: &Arc<RegionHost<State, K, Output>>,
     ) -> Vec<SubscriptionGuard> {
         Vec::new()
     }
 }
 
-impl<Runtime, K, Input, Right, Tail, Location, RK, RV, JK, Policy, Binding, Tx>
-    InstallRegionRights<RegionRouter<Runtime, K, Input>, K, Runtime::Output, Tx>
-    for RightPlan<Right, Tail, Location, RK, RV, JK, Policy, Binding>
+impl<Runtime, K, Input, Right, Tail, Location, RK, RV, JK, Policy, Binding>
+    InstallRegionRights<RegionRouter<Runtime, K, Input>, K, Runtime::Output>
+    for RightPlan<Right, Tail, Location, JK, Policy, Binding>
 where
     K: Hash + Eq + CellValue,
     Input: CellValue,
@@ -350,13 +344,12 @@ where
         + Send
         + 'static,
     Right: MapQuery<Key = RK, Value = RV>,
-    Tail: InstallRegionRights<RegionRouter<Runtime, K, Input>, K, Runtime::Output, Tx>,
-    Tx: TransactionPolicy<RegionRouter<Runtime, K, Input>>,
+    Tail: InstallRegionRights<RegionRouter<Runtime, K, Input>, K, Runtime::Output>,
 {
     fn install(
         self,
         cx: &mut CompileContext,
-        host: &Arc<RegionHost<RegionRouter<Runtime, K, Input>, K, Runtime::Output, Tx>>,
+        host: &Arc<RegionHost<RegionRouter<Runtime, K, Input>, K, Runtime::Output>>,
     ) -> Vec<SubscriptionGuard> {
         let callback_binding = self.binding.clone();
         let right_host = Arc::clone(host);
@@ -383,12 +376,7 @@ where
         + HeadInputSnapshot<K, Input>
         + RuntimeStageCost
         + Send,
-    Stages::Rights: InstallRegionRights<
-            RegionRouter<Stages::Runtime, K, Input>,
-            K,
-            Stages::Output,
-            FailStopTransaction,
-        >,
+    Stages::Rights: InstallRegionRights<RegionRouter<Stages::Runtime, K, Input>, K, Stages::Output>,
 {
     fn build_into(
         self,
@@ -396,7 +384,6 @@ where
         sink: crate::map_query::BoxedMapDiffSink<K, Stages::Output>,
     ) -> Vec<SubscriptionGuard> {
         let (runtime, rights) = self.stages.split(cx);
-        let query_poison = cx.query_poison();
         install_region_runtime(
             cx,
             self.left,
@@ -404,7 +391,6 @@ where
                 rights,
                 RegionRouter::new(runtime),
                 RootRegistrationOrder::RightsThenLeft,
-                FailStopTransaction::new(query_poison),
                 RegionRouter::apply_left,
             ),
             sink,
@@ -425,12 +411,7 @@ where
         + HeadInputSnapshot<K, Input>
         + RuntimeStageCost
         + Send,
-    Stages::Rights: InstallRegionRights<
-            RegionRouter<Stages::Runtime, K, Input>,
-            K,
-            Stages::Output,
-            FailStopTransaction,
-        >,
+    Stages::Rights: InstallRegionRights<RegionRouter<Stages::Runtime, K, Input>, K, Stages::Output>,
 {
     type Key = K;
     type Value = Stages::Output;

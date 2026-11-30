@@ -11,16 +11,14 @@
 //! concurrently. `run_wave`'s independence invariant assumes each op writes a
 //! distinct cell; N same-cell event ops violate it. This test pins down whether
 //! that reorders or overlaps event delivery.
-#![cfg(feature = "scheduler")]
 
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
 
-use parking_lot::Mutex;
-
 use hyphae::{Cell, CellMutable, Mutable, Signal, Watchable, batch, scheduler::no_coalesce};
+use parking_lot::Mutex;
 
 const N: usize = 32; // well over the parallel-wave threshold (8)
 const ITERS: usize = 2_000;
@@ -28,7 +26,7 @@ const ITERS: usize = 2_000;
 #[test]
 fn no_coalesce_burst_in_one_batch_keeps_events_ordered_and_serial() {
     // Force the parallel drain path: production defaults the wave threshold high.
-    hyphae::scheduler::set_wave_threshold_for_test(4);
+    hyphae::scheduler::set_wave_threshold(4);
     let src = no_coalesce(|| Cell::<i64, CellMutable>::new(0));
 
     let received: Arc<Mutex<Vec<i64>>> = Arc::new(Mutex::new(Vec::new()));

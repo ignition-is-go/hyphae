@@ -1,6 +1,5 @@
 use std::{
     hash::Hash,
-    marker::PhantomData,
     sync::{Arc, Mutex},
 };
 
@@ -62,100 +61,35 @@ impl<K, Output> PublishChanges<K, Output> for BatchedChanges<K, Output> {
     }
 }
 
-pub(super) trait TransactionPolicy<State>: Send + Sync + 'static {
-    type Stored: Send;
-
-    fn wrap(self, state: State) -> Self::Stored;
-
-    fn run<T>(stored: &Mutex<Self::Stored>, apply: impl FnOnce(&mut State) -> T) -> T;
+/// Owns a region's state and publishes what each root callback changes.
+///
+/// A panicking callback may leave the state half-updated, so the host poisons
+/// itself and the whole query cohort: every later callback panics with
+/// [`QUERY_POISONED_MESSAGE`] instead of running on the torn state.
+pub(super) struct RegionHost<State, K, Output> {
+    state: Mutex<FailStopState<State>>,
+    sink: BoxedMapDiffSink<K, Output>,
 }
 
-pub(super) struct LegacyTransaction;
-
-impl<State: Send> TransactionPolicy<State> for LegacyTransaction {
-    type Stored = State;
-
-    fn wrap(self, state: State) -> Self::Stored {
-        state
-    }
-
-    fn run<T>(stored: &Mutex<Self::Stored>, apply: impl FnOnce(&mut State) -> T) -> T {
-        let mut state = stored
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        apply(&mut state)
-    }
-}
-
-pub(super) struct FailStopTransaction {
-    query_poison: QueryPoison,
-}
-
-impl FailStopTransaction {
-    pub(super) const fn new(query_poison: QueryPoison) -> Self {
-        Self { query_poison }
-    }
-}
-
-pub(super) struct FailStopState<State> {
+struct FailStopState<State> {
     kernel: State,
     poisoned: bool,
     query_poison: QueryPoison,
 }
 
-impl<State: Send> TransactionPolicy<State> for FailStopTransaction {
-    type Stored = FailStopState<State>;
-
-    fn wrap(self, state: State) -> Self::Stored {
-        FailStopState {
-            kernel: state,
-            poisoned: false,
-            query_poison: self.query_poison,
-        }
-    }
-
-    #[allow(clippy::panic)]
-    fn run<T>(stored: &Mutex<Self::Stored>, apply: impl FnOnce(&mut State) -> T) -> T {
-        let mut state = stored
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.poisoned {
-            drop(state);
-            std::panic::panic_any(QUERY_POISONED_MESSAGE);
-        }
-
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| apply(&mut state.kernel))) {
-            Ok(output) => output,
-            Err(payload) => {
-                state.query_poison.poison();
-                state.poisoned = true;
-                drop(state);
-                std::panic::resume_unwind(payload);
-            }
-        }
-    }
-}
-
-pub(super) struct RegionHost<State, K, Output, Policy>
-where
-    Policy: TransactionPolicy<State>,
-{
-    state: Mutex<Policy::Stored>,
-    sink: BoxedMapDiffSink<K, Output>,
-    _policy: PhantomData<fn() -> (State, Policy)>,
-}
-
-impl<State, K, Output, Policy> RegionHost<State, K, Output, Policy>
+impl<State, K, Output> RegionHost<State, K, Output>
 where
     K: Hash + Eq + CellValue,
     Output: CellValue,
-    Policy: TransactionPolicy<State>,
 {
-    fn new(state: State, policy: Policy, sink: BoxedMapDiffSink<K, Output>) -> Self {
+    fn new(state: State, query_poison: QueryPoison, sink: BoxedMapDiffSink<K, Output>) -> Self {
         Self {
-            state: Mutex::new(policy.wrap(state)),
+            state: Mutex::new(FailStopState {
+                kernel: state,
+                poisoned: false,
+                query_poison,
+            }),
             sink,
-            _policy: PhantomData,
         }
     }
 
@@ -164,8 +98,32 @@ where
     where
         Changes: PublishChanges<K, Output>,
     {
-        let changes = Policy::run(&self.state, apply);
+        let changes = run_fail_stop(&self.state, apply);
         changes.publish(&self.sink);
+    }
+}
+
+#[allow(clippy::panic)]
+fn run_fail_stop<State, T>(
+    stored: &Mutex<FailStopState<State>>,
+    apply: impl FnOnce(&mut State) -> T,
+) -> T {
+    let mut state = stored
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if state.poisoned {
+        drop(state);
+        std::panic::panic_any(QUERY_POISONED_MESSAGE);
+    }
+
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| apply(&mut state.kernel))) {
+        Ok(output) => output,
+        Err(payload) => {
+            state.query_poison.poison();
+            state.poisoned = true;
+            drop(state);
+            std::panic::resume_unwind(payload);
+        }
     }
 }
 
@@ -175,23 +133,22 @@ pub(super) enum RootRegistrationOrder {
     RightsThenLeft,
 }
 
-pub(super) trait InstallRegionRights<State, K, Output, Policy>
+pub(super) trait InstallRegionRights<State, K, Output>
 where
     K: Hash + Eq + CellValue,
     Output: CellValue,
-    Policy: TransactionPolicy<State>,
 {
     fn install(
         self,
         cx: &mut CompileContext,
-        host: &Arc<RegionHost<State, K, Output, Policy>>,
+        host: &Arc<RegionHost<State, K, Output>>,
     ) -> Vec<SubscriptionGuard>;
 }
 
-fn install_left<Left, State, K, Input, Output, Changes, Apply, Policy>(
+fn install_left<Left, State, K, Input, Output, Changes, Apply>(
     left: Left,
     cx: &mut CompileContext,
-    host: &Arc<RegionHost<State, K, Output, Policy>>,
+    host: &Arc<RegionHost<State, K, Output>>,
     apply_left: Apply,
 ) -> Vec<SubscriptionGuard>
 where
@@ -199,10 +156,9 @@ where
     Input: CellValue,
     Output: CellValue,
     Left: MapQuery<Key = K, Value = Input>,
-    State: 'static,
+    State: Send + 'static,
     Changes: PublishChanges<K, Output>,
     Apply: Fn(&mut State, &MapDiff<K, Input>) -> Changes + Send + Sync + 'static,
-    Policy: TransactionPolicy<State>,
 {
     let left_host = Arc::clone(host);
     compile_runtime_into(
@@ -214,46 +170,33 @@ where
     )
 }
 
-pub(super) struct RegionRuntime<Rights, State, Policy, Apply> {
+pub(super) struct RegionRuntime<Rights, State, Apply> {
     rights: Rights,
     state: State,
     root_order: RootRegistrationOrder,
-    policy: Policy,
     apply_left: Apply,
 }
 
-impl<Rights, State, Policy, Apply> RegionRuntime<Rights, State, Policy, Apply> {
+impl<Rights, State, Apply> RegionRuntime<Rights, State, Apply> {
     pub(super) const fn new(
         rights: Rights,
         state: State,
         root_order: RootRegistrationOrder,
-        policy: Policy,
         apply_left: Apply,
     ) -> Self {
         Self {
             rights,
             state,
             root_order,
-            policy,
             apply_left,
         }
     }
 }
 
-pub(super) fn install_region_runtime<
-    Left,
-    Rights,
-    State,
-    K,
-    Input,
-    Output,
-    Changes,
-    Apply,
-    Policy,
->(
+pub(super) fn install_region_runtime<Left, Rights, State, K, Input, Output, Changes, Apply>(
     cx: &mut CompileContext,
     left: Left,
-    runtime: RegionRuntime<Rights, State, Policy, Apply>,
+    runtime: RegionRuntime<Rights, State, Apply>,
     sink: BoxedMapDiffSink<K, Output>,
 ) -> Vec<SubscriptionGuard>
 where
@@ -261,20 +204,18 @@ where
     Input: CellValue,
     Output: CellValue,
     Left: MapQuery<Key = K, Value = Input>,
-    State: 'static,
+    State: Send + 'static,
     Changes: PublishChanges<K, Output>,
     Apply: Fn(&mut State, &MapDiff<K, Input>) -> Changes + Send + Sync + 'static,
-    Policy: TransactionPolicy<State>,
-    Rights: InstallRegionRights<State, K, Output, Policy>,
+    Rights: InstallRegionRights<State, K, Output>,
 {
     let RegionRuntime {
         rights,
         state,
         root_order,
-        policy,
         apply_left,
     } = runtime;
-    let host = Arc::new(RegionHost::new(state, policy, sink));
+    let host = Arc::new(RegionHost::new(state, cx.query_poison(), sink));
     match root_order {
         RootRegistrationOrder::LeftThenRights => {
             let mut guards = install_left(left, cx, &host, apply_left);
@@ -293,9 +234,8 @@ where
 mod tests {
     use std::sync::Mutex;
 
+    use super::{FailStopState, RuntimeStorage, run_fail_stop};
     use crate::map_query::compiler::{QUERY_POISONED_MESSAGE, QueryPoison};
-
-    use super::{FailStopTransaction, LegacyTransaction, RuntimeStorage, TransactionPolicy};
 
     #[test]
     fn runtime_storage_promotes_once() {
@@ -333,29 +273,14 @@ mod tests {
 
     #[test]
     #[allow(clippy::panic)]
-    fn legacy_transaction_recovers_the_mutated_state_after_panic() {
-        let state = Mutex::new(1_usize);
-        let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            <LegacyTransaction as TransactionPolicy<usize>>::run(&state, |value| {
-                *value = 2;
-                std::panic::panic_any("legacy callback failed");
-            });
-        }));
-
-        assert!(first.is_err());
-        let value = <LegacyTransaction as TransactionPolicy<usize>>::run(&state, |value| {
-            *value += 1;
-            *value
-        });
-        assert_eq!(value, 3);
-    }
-
-    #[test]
-    #[allow(clippy::panic)]
     fn fail_stop_transaction_rejects_every_callback_after_panic() {
-        let state = Mutex::new(FailStopTransaction::new(QueryPoison::default()).wrap(1_usize));
+        let state = Mutex::new(FailStopState {
+            kernel: 1_usize,
+            poisoned: false,
+            query_poison: QueryPoison::default(),
+        });
         let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            <FailStopTransaction as TransactionPolicy<usize>>::run(&state, |value| {
+            run_fail_stop(&state, |value| {
                 *value = 2;
                 std::panic::panic_any("region callback failed");
             });
@@ -363,7 +288,7 @@ mod tests {
         assert!(first.is_err());
 
         let second = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            <FailStopTransaction as TransactionPolicy<usize>>::run(&state, |value| {
+            run_fail_stop(&state, |value| {
                 *value += 1;
             });
         }));

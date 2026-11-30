@@ -14,7 +14,7 @@ use hyphae::{
 static SCHEDULER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// `tick_active()` (whether a `batch()` is open) is a process-wide flag under
-/// the `scheduler` feature (see `hyphae::scheduler`'s cross-thread docs), so
+/// the scheduler (see `hyphae::scheduler`'s cross-thread docs), so
 /// the synchronous-path test below needs no OTHER test's `batch()` call open
 /// concurrently on another thread — otherwise this test's diamond would take
 /// the deferred/coalesced path instead of the synchronous one it's measuring.
@@ -23,7 +23,7 @@ fn scheduler_test_serial() -> std::sync::MutexGuard<'static, ()> {
     // Force the wave-parallel drain path at test width: production defaults
     // the group threshold high (waves stay sequential at rest), so parallelism
     // tests must lower it to actually exercise concurrent same-height groups.
-    hyphae::scheduler::set_wave_threshold_for_test(4);
+    hyphae::scheduler::set_wave_threshold(4);
     SCHEDULER_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -95,7 +95,6 @@ fn no_pass_no_report() {
     assert!(take_report().is_none(), "no pass was open, so no report");
 }
 
-#[cfg(feature = "scheduler")]
 #[test]
 fn batch_collapses_the_refire_the_pass_measures() {
     use hyphae::batch;

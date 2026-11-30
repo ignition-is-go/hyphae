@@ -16,7 +16,7 @@
 //! allocation + `ArcSwap` subscription that the old API forced.
 
 use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
-use hyphae::{CellMap, MapQuery, traits::InnerJoinExt};
+use hyphae::{CellMap, InnerJoinExt, MapQuery};
 
 fn make_source(seed: i64) -> CellMap<String, i64> {
     let m = CellMap::<String, i64>::new();

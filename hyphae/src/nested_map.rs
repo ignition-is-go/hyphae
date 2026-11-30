@@ -1,24 +1,8 @@
 //! Reactive grouped view over a [`CellMap`], indexed by foreign key.
-//!
-//! `NestedMap<PK, K, V>` takes an underlying `CellMap<K, V>` and partitions its
-//! entries by a foreign-key extractor `Fn(&V) -> PK`.  It maintains a live
-//! reverse index so:
-//!
-//! - Subscriptions can be scoped to a single parent key.
-//! - Child diffs bubbling up through a tree can be re-tagged with the correct
-//!   parent key via [`lookup_parent`](NestedMap::lookup_parent).
-//! - It implements [`ReactiveKeys`] and [`ReactiveMap`], so joins compose with
-//!   it exactly like they do with `CellMap`.
-//!
-//! `NestedMap` is **read-only** — writes go to the underlying `CellMap`, and
-//! the grouped view updates reactively. It is a public `ReactiveMap` and
-//! `MapQuery` source, separate from compiler-private typed relationship
-//! indexes; no naming or storage unification is implied.
 
 use std::{
     collections::{HashMap, HashSet},
     hash::Hash,
-    marker::PhantomData,
     sync::Arc,
 };
 
@@ -72,6 +56,22 @@ where
 ///        ├── "cust_1" → { "ord_1", "ord_3" }
 ///        └── "cust_2" → { "ord_2" }
 /// ```
+///
+/// `NestedMap<PK, K, V>` takes an underlying `CellMap<K, V>` and partitions its
+/// entries by a foreign-key extractor `Fn(&V) -> PK`.  It maintains a live
+/// reverse index so:
+///
+/// - [`children_of`](NestedMap::children_of) lists the child keys under one
+///   parent key.
+/// - [`subscribe_grouped`](NestedMap::subscribe_grouped) tags every child diff
+///   with its parent key.
+/// - It implements [`ReactiveKeys`] and [`ReactiveMap`], so joins compose with
+///   it exactly like they do with `CellMap`.
+///
+/// `NestedMap` is **read-only** — writes go to the underlying `CellMap`, and
+/// the grouped view updates reactively. It is a public `ReactiveMap` and
+/// `MapQuery` source, separate from compiler-private typed relationship
+/// indexes; no naming or storage unification is implied.
 pub struct NestedMap<PK, K, V>
 where
     PK: Hash + Eq + CellValue,
@@ -86,7 +86,6 @@ where
     reverse_cache: Arc<DashMap<K, PK>>,
     /// Subscription guard keeping the index alive.
     index_guard: Arc<SubscriptionGuard>,
-    _marker: PhantomData<V>,
 }
 
 impl<PK, K, V> Clone for NestedMap<PK, K, V>
@@ -101,7 +100,6 @@ where
             state: self.state.clone(),
             reverse_cache: self.reverse_cache.clone(),
             index_guard: self.index_guard.clone(),
-            _marker: PhantomData,
         }
     }
 }
@@ -209,17 +207,7 @@ where
             state,
             reverse_cache,
             index_guard: Arc::new(guard),
-            _marker: PhantomData,
         }
-    }
-
-    /// Look up the parent key for a given child key.
-    ///
-    /// This is the critical operation for tree diff routing: when a child diff
-    /// bubbles up, the parent node calls `lookup_parent` to re-tag it with the
-    /// correct parent key.
-    pub fn lookup_parent(&self, child_key: &K) -> Option<PK> {
-        self.reverse_cache.get(child_key).map(|r| r.value().clone())
     }
 
     /// Get all child keys currently grouped under `parent_key`.
@@ -259,70 +247,6 @@ where
             }
             if let crate::Signal::Value(diff) = signal {
                 cb(diff.as_ref());
-            }
-        })
-    }
-
-    /// Subscribe to diffs scoped to a single parent key.
-    ///
-    /// Only diffs affecting children of `parent_key` are forwarded.
-    pub fn subscribe_parent(
-        &self,
-        parent_key: PK,
-        cb: impl Fn(&MapDiff<K, V>) + Send + Sync + 'static,
-    ) -> SubscriptionGuard {
-        let reverse_cache = self.reverse_cache.clone();
-        self.subscribe_source_diffs(move |diff| {
-            fn filter_for_parent<K, V>(
-                diff: &MapDiff<K, V>,
-                fk_match: &dyn Fn(&K) -> bool,
-            ) -> Option<MapDiff<K, V>>
-            where
-                K: Hash + Eq + CellValue,
-                V: CellValue,
-            {
-                match diff {
-                    MapDiff::Initial { entries } => {
-                        let filtered: Vec<_> = entries
-                            .iter()
-                            .filter(|(k, _)| fk_match(k))
-                            .cloned()
-                            .collect();
-                        if filtered.is_empty() {
-                            None
-                        } else {
-                            Some(MapDiff::Initial { entries: filtered })
-                        }
-                    }
-                    MapDiff::Insert { key, .. }
-                    | MapDiff::Remove { key, .. }
-                    | MapDiff::Update { key, .. } => {
-                        if fk_match(key) {
-                            Some(diff.clone())
-                        } else {
-                            None
-                        }
-                    }
-                    MapDiff::Batch { changes } => {
-                        let filtered: Vec<_> = changes
-                            .iter()
-                            .filter_map(|change| filter_for_parent(change, fk_match))
-                            .collect();
-                        if filtered.is_empty() {
-                            None
-                        } else {
-                            Some(MapDiff::Batch { changes: filtered })
-                        }
-                    }
-                }
-            }
-
-            let pk = parent_key.clone();
-            let fk_match =
-                |k: &K| -> bool { reverse_cache.get(k).is_some_and(|r| *r.value() == pk) };
-
-            if let Some(filtered) = filter_for_parent(diff, &fk_match) {
-                cb(&filtered);
             }
         })
     }

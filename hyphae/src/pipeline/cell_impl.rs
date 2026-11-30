@@ -1,6 +1,6 @@
 //! `Pipeline` and supporting trait implementations for source types.
 //!
-//! Every `Watchable` source — `Cell`, `BoundedInput`, ... — implements
+//! Every `Watchable` source implements
 //! [`PipelineInstall`] via a blanket so chained operators can subscribe
 //! to a generic upstream pipeline. [`PipelineSeed`] is implemented for
 //! sources that have a definite current value.
@@ -13,9 +13,8 @@
 use std::{marker::PhantomData, sync::Arc};
 
 use crate::{
-    bounded_input::BoundedInput,
     cell::{Cell, CellImmutable},
-    pipeline::{Definite, Pipeline, PipelineInstall, PipelineSeed},
+    pipeline::{Definite, Emit, EmitSink, Pipeline, PipelineInstall, PipelineSeed},
     signal::Signal,
     subscription::SubscriptionGuard,
     traits::{CellValue, Gettable, Watchable},
@@ -28,11 +27,9 @@ impl<T: CellValue, M: Send + Sync + 'static> PipelineInstall<T> for Cell<T, M> {
     fn install(&self, callback: Arc<dyn Fn(&Signal<T>) + Send + Sync>) -> SubscriptionGuard {
         self.subscribe(move |signal| callback(signal))
     }
-}
 
-impl<T: CellValue> PipelineInstall<T> for BoundedInput<T> {
-    fn install(&self, callback: Arc<dyn Fn(&Signal<T>) + Send + Sync>) -> SubscriptionGuard {
-        self.subscribe(move |signal| callback(signal))
+    fn install_emit(&self, sink: EmitSink<T>) -> SubscriptionGuard {
+        self.subscribe(move |signal| sink(Emit::from_signal(signal)))
     }
 }
 
@@ -46,12 +43,6 @@ impl<T: CellValue, M: Send + Sync + 'static> PipelineSeed<T> for Cell<T, M> {
             inner: self.inner,
             _marker: PhantomData,
         }
-    }
-}
-
-impl<T: CellValue> PipelineSeed<T> for BoundedInput<T> {
-    fn seed(&self) -> T {
-        self.get()
     }
 }
 

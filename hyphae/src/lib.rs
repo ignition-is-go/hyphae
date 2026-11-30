@@ -17,16 +17,16 @@
 //! use hyphae::{Cell, MapExt, Materialize, Mutable, Watchable, JoinExt, Pipeline, Signal, flat};
 //!
 //! // Create reactive cells
-//! let x = Cell::new(5).with_name("x");
-//! let y = Cell::new(10).with_name("y");
+//! let x = Cell::new(5);
+//! let y = Cell::new(10);
 //!
 //! // Pure operators (map/filter/...) return pipelines — no allocation
 //! // until you materialize.
-//! let doubled = x.clone().map(|val| val * 2).materialize().with_name("doubled");
+//! let doubled = x.clone().map(|val| val * 2).materialize();
 //!
 //! // Combine multiple cells with join + flat!. join stays lazy, then creates
 //! // its required fan-in coalescing boundary when the chain is materialized.
-//! let sum = x.clone().join(y).map(flat!(|a, b| a + b)).materialize().with_name("sum");
+//! let sum = x.clone().join(y).map(flat!(|a, b| a + b)).materialize();
 //!
 //! // Subscribe on the materialized cell
 //! let _guard = sum.subscribe(|signal| {
@@ -65,8 +65,8 @@
 //! materialization a no-op, but callers cannot rely on that implementation
 //! detail as an implicit observation boundary.
 //!
-//! See the [Hyphae 3.0 migration guide](https://github.com/ignition-is-go/hyphae/blob/main/docs/migrating-to-v3.md)
-//! for owned-input and sharing examples.
+//! Upgrading from Hyphae 3.x? See
+//! [Migrating to Hyphae 4.0](https://github.com/ignition-is-go/hyphae#migrating-to-hyphae-40).
 //!
 //! ## Combining Cells
 //!
@@ -118,17 +118,16 @@
 //! Query closures must be deterministic, externally side-effect-free, and
 //! nonblocking. They may run repeatedly or concurrently, and their invocation
 //! count, order, and thread are not API guarantees. Output publication remains
-//! deterministic, ordered, and synchronously settled. See [`map_query`] for
+//! deterministic, ordered, and synchronously settled. See [`MapQuery`] for
 //! exact execution, collision, teardown, completion/error, and panic contracts.
 //!
-//! Native builds with the `scheduler` feature may adaptively dispatch eligible
-//! join-region work to Hyphae's shared dedicated worker pool. Wasm and builds
-//! without that feature execute map queries sequentially.
+//! Native builds may adaptively dispatch eligible join-region work to Hyphae's
+//! shared dedicated worker pool. Wasm executes map queries sequentially.
 //!
 //! ## `CellMap` Quick Start
 //!
 //! ```rust
-//! use hyphae::{CellMap, MapQuery, traits::{InnerJoinExt, MapValuesExt}};
+//! use hyphae::{CellMap, MapQuery, InnerJoinExt, MapValuesExt};
 //!
 //! let users = CellMap::<String, &'static str>::new();
 //! let scores = CellMap::<String, i32>::new();
@@ -147,78 +146,59 @@
 //! ```
 
 #[macro_use]
-pub mod flat;
+mod flat;
 #[cfg(feature = "async")]
-pub mod async_support;
-pub mod bounded_input;
-pub mod bounded_output;
-pub mod cell;
-pub mod cell_map;
-pub mod cell_set;
-#[cfg(feature = "scheduler")]
-pub mod clock;
-pub mod constructors;
-#[cfg(feature = "scheduler")]
-pub(crate) mod executor;
-pub mod map_query;
-pub mod nested_map;
-pub mod pipeline;
-pub(crate) mod platform;
+mod async_support;
+mod cell;
+mod cell_map;
+mod cell_set;
+mod constructors;
+mod executor;
+mod map_query;
+mod nested_map;
+mod pipeline;
+mod platform;
 #[cfg(feature = "profiling")]
 pub mod profiling;
 #[cfg(feature = "region-calibration")]
 pub mod region_calibration;
-#[cfg(feature = "scheduler")]
 pub mod scheduler;
-pub mod signal;
-pub mod source;
-pub mod subscription;
-pub mod traits;
-
-// Both are available on wasm: the registry is fully portable; the `server`
-// module keeps a uniform public API but its TCP transport (tokio/mio) is
-// native-only, so on wasm `start_server` returns an inert handle.
+mod signal;
+mod source;
+mod subscription;
+mod traits;
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(feature = "async")]
 pub use async_support::{AsyncWatchableExt, CellStream};
-pub use bounded_input::{BoundedInput, BoundedInputMetrics, OverflowPolicy};
-pub use bounded_output::BoundedOutput;
-pub use cell::{Cell, CellImmutable, CellMutable};
-pub use cell_map::{CellMap, MapDiff, WeakCellMap};
+pub use cell::{Cell, CellImmutable, CellMutable, WeakCell};
+pub use cell_map::{CellMap, MapDiff, MapWrite, WeakCellMap};
 pub use cell_set::{CellSet, SetDiff};
-#[cfg(feature = "scheduler")]
-pub use clock::{Clock, IntervalTickSource, MonotonicClock, Tick, TickGuard, TickSource};
 pub use constructors::{
-    IntervalTick, from_iter_with_delay, interval, interval_precise, interval_precise_source,
-    interval_precise_with_elapsed, interval_precise_with_elapsed_source, interval_source,
+    IntervalTick, from_iter_with_delay, interval, interval_source, interval_with_elapsed,
+    interval_with_elapsed_source,
 };
 pub use map_query::{MapQuery, MapQueryShareExt, SharedMapQuery};
 pub use nested_map::NestedMap;
 pub use pipeline::{
-    Definite, Empty, Materialize, Pipeline, PipelineShareExt, Seedness, SharedPipeline,
+    Definite, Empty, Materialize, Pipeline, PipelineSeed, PipelineShareExt, Seedness,
+    SharedPipeline,
 };
-#[cfg(feature = "scheduler")]
-pub use scheduler::batch;
+pub use scheduler::batching::batch;
 pub use signal::Signal;
 pub use source::{SampleOnSourceExt, Source, WeakSource};
 pub use subscription::SubscriptionGuard;
 pub use traits::{
-    AuditExt, BackpressureExt, BufferCountExt, BufferTimeExt, CatchErrorExt, CellValue, ColdExt,
-    CollectProject, ConcatExt, CountByExt, DebounceExt, DedupedExt, DelayExt, DepNode,
-    DirectJoinProjection, DirectProject, DistinctExt, DistinctUntilChangedByExt, FilterExt,
-    FilterMapValuesPlan, FinalizeExt, FirstExt, FlatMapEntriesExt, ForeignKeyRelation, Gettable,
-    GroupByExt, IdFor, IdType, InnerJoinExt, JCons, JNil, JoinExt, JoinKeyFrom, JoinProjection,
-    JoinRegion, JoinStage, JoinedValuesPlan, KeyChange, LastExt, LastStage, LeftJoinExt,
-    LeftJoinPlan, LeftSemiJoinExt, MapEntriesExt, MapErrExt, MapExt, MapLast, MapOkExt,
-    MapValuesExt, MapValuesPlan, MergeExt, MergeMapExt, MultiLeftJoinExt, Mutable,
-    OptionalRightKey, OwnedIndex, PairwiseExt, ParallelCell, ParallelExt, ProjectCellExt, Push,
-    ReactiveKeys, ReactiveMap, RelationPlan, ReplaceLastProject, RequiredRightKey, RetryExt,
-    RightJoinKey, SampleExt, ScanExt, SelectCellExt, SelectExt, SharedRelationIndex, SkipExt,
-    SkipWhileExt, StageList, StateMachineBuilder, StateTransitionExt, SwitchMapExt, TakeExt,
-    TakeUntilExt, TakeWhileExt, TapExt, ThenMap, ThrottleExt, TimeoutExt, TryMapExt,
-    TupleJoinProjection, TwoLeftJoinMappedPlan, TwoLeftJoinPlan, UnwrapOrExt, Watchable,
-    WatchableResult, WindowExt, WithLatestFromExt, ZipExt, join_vec,
+    AuditExt, BufferCountExt, BufferTimeExt, CatchErrorExt, CellValue, ColdExt, ConcatExt,
+    CountByExt, DebounceExt, DedupedExt, DelayExt, DepNode, DistinctExt, DistinctUntilChangedByExt,
+    FilterExt, FinalizeExt, FlatMapEntriesExt, ForeignKeyRelation, Gettable, GroupByExt, IdFor,
+    IdType, InnerJoinExt, JoinExt, JoinKeyFrom, KeyChange, LastExt, LeftJoinExt, LeftSemiJoinExt,
+    MapEntriesExt, MapErrExt, MapExt, MapOkExt, MapValuesExt, MergeExt, MergeMapExt,
+    MultiLeftJoinExt, Mutable, OptionalRightKey, PairwiseExt, ProjectCellExt, ReactiveKeys,
+    ReactiveMap, RequiredRightKey, RetryExt, RightJoinKey, SampleExt, ScanExt, SelectCellExt,
+    SelectExt, SkipExt, SkipWhileExt, StateMachineBuilder, StateTransitionExt, SwitchMapExt,
+    TakeExt, TakeUntilExt, TakeWhileExt, TapExt, ThrottleExt, TimeoutExt, TryMapExt, UnwrapOrExt,
+    Watchable, WatchableResult, WindowExt, WithLatestFromExt, ZipExt, join_vec,
 };

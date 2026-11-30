@@ -1,5 +1,5 @@
 //! Wide-parallel-wave correctness for hyphae's time-based and structural
-//! operators under the opt-in `scheduler` feature.
+//! operators under the scheduler.
 //!
 //! # What a "wave-parallel hazard" actually is here
 //!
@@ -13,9 +13,9 @@
 //! combine** whose sink peeks at a *sibling's* state while both sides run in the
 //! same wide wave — that's the shape `join`/`join_vec` had to be hardened for.
 //!
-//! **None of the twelve operators covered here is that shape.** Every one is
+//! **None of the operators covered here is that shape.** Every one is
 //! either single-input (`debounce/throttle/delay/timeout/buffer_time`/
-//! backpressure/cold/finalize/retry/audit/parallel) or a *sequential* two-input
+//! cold/finalize/retry/audit/parallel) or a *sequential* two-input
 //! composition that never combines its inputs (concat: one input is live at a
 //! time). So none is a genuine torn-value / Template-A candidate — there is no
 //! sibling state for a concurrent wave to tear. What is still worth pinning
@@ -40,13 +40,11 @@
 //!
 //! Classification (see the per-test NOTEs for detail):
 //!   - Synchronous output, fully wave-tested:   throttle (leading edge),
-//!     timeout (value pass-through), `drop_oldest`, `drop_newest`, `sample_latest`,
-//!     concat, cold, finalize, retry, parallel.
+//!     timeout (value pass-through), concat, cold, finalize, retry, parallel.
 //!   - Timer-driven output, input-side wave only: debounce, delay, `buffer_time`,
 //!     audit.
 //!   - Genuine torn-value (Template-A) candidates: NONE — all are single-input
 //!     or sequential-two-input, documented above.
-#![cfg(feature = "scheduler")]
 
 use std::{
     sync::{
@@ -57,13 +55,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use parking_lot::Mutex;
-
 use hyphae::{
-    AuditExt, BackpressureExt, BufferTimeExt, Cell, ColdExt, ConcatExt, DebounceExt, DelayExt,
-    FinalizeExt, Gettable, Materialize, Mutable, RetryExt, Signal, ThrottleExt, TimeoutExt,
-    Watchable, batch,
+    AuditExt, BufferTimeExt, Cell, ColdExt, ConcatExt, DebounceExt, DelayExt, FinalizeExt,
+    Gettable, Materialize, Mutable, RetryExt, Signal, ThrottleExt, TimeoutExt, Watchable, batch,
 };
+use parking_lot::Mutex;
 
 /// The scheduler's tick queue is one process-wide structure, so `#[test]` fns
 /// (run as concurrent threads by the test harness) would otherwise interleave
@@ -75,7 +71,7 @@ fn scheduler_test_serial() -> parking_lot::MutexGuard<'static, ()> {
     // Force the wave-parallel drain path at test width: production defaults
     // the group threshold high (waves stay sequential at rest), so parallelism
     // tests must lower it to actually exercise concurrent same-height groups.
-    hyphae::scheduler::set_wave_threshold_for_test(4);
+    hyphae::scheduler::set_wave_threshold(4);
     SCHEDULER_TEST_LOCK.lock()
 }
 
@@ -89,7 +85,6 @@ fn index_value(index: usize) -> i64 {
 const WIDE: usize = 16;
 const TIMEOUT_ITERS: i64 = 100;
 const STRUCTURAL_ITERS: i64 = 200;
-const DROP_NEWEST_CAPACITY: usize = 8;
 
 /// Poll `settled` until it holds or `deadline` elapses; returns whether it
 /// settled. Timer-driven operators emit their output from the shared reactor
@@ -354,102 +349,6 @@ fn audit_wide_parallel_input_wave_all_fire() {
 }
 
 // ---------------------------------------------------------------------------
-// Backpressure operators (synchronous pass-through — full wave-parallel output)
-// ---------------------------------------------------------------------------
-
-// NOTE: drop_oldest emits synchronously on every value, so its derived cell
-// rides the wave. Capacity is kept above the single per-batch push so no drop
-// occurs and the settled value is exactly deterministic. Genuine wave-parallel
-// output test across WIDE independent instances.
-#[test]
-fn backpressure_drop_oldest_wide_parallel_wave_correct() {
-    let _serial = scheduler_test_serial();
-    let sources: Vec<Cell<i64, _>> = (0..WIDE).map(|_| Cell::new(0i64)).collect();
-    let outs: Vec<_> = sources
-        .iter()
-        .map(|s| s.clone().drop_oldest(8).materialize())
-        .collect();
-
-    for it in 1..=STRUCTURAL_ITERS {
-        batch(|| {
-            for (i, s) in sources.iter().enumerate() {
-                s.set(it * 1000 + index_value(i));
-            }
-        });
-        for (i, out) in outs.iter().enumerate() {
-            assert_eq!(
-                out.get(),
-                it * 1000 + index_value(i),
-                "drop_oldest instance {i} wrong under a wide wave (iter {it})"
-            );
-        }
-    }
-}
-
-// NOTE: drop_newest emits synchronously when the buffer has room. Capacity is
-// kept above the single per-batch push so the value is never dropped and the
-// settled value is deterministic. Genuine wave-parallel output test.
-#[test]
-fn backpressure_drop_newest_wide_parallel_wave_correct() {
-    let _serial = scheduler_test_serial();
-    let sources: Vec<Cell<i64, _>> = (0..WIDE).map(|_| Cell::new(0i64)).collect();
-    let outs: Vec<_> = sources
-        .iter()
-        .map(|s| s.clone().drop_newest(DROP_NEWEST_CAPACITY).materialize())
-        .collect();
-
-    for it in 1..=STRUCTURAL_ITERS {
-        batch(|| {
-            for (i, s) in sources.iter().enumerate() {
-                s.set(it * 1000 + index_value(i));
-            }
-        });
-        for (i, out) in outs.iter().enumerate() {
-            // drop_newest's ArrayQueue(CAP) is never drained (see the operator's
-            // own `test_drop_newest`): after CAP accepted values it is full and
-            // every later value is dropped with no emission. So each instance
-            // passes values through for its first CAP iterations, then freezes at
-            // its CAP-th value. The wide-wave property under test is that no
-            // instance is corrupted by a concurrent sibling — each output only
-            // ever holds ITS OWN source's values, frozen at exactly the right one.
-            let expected = it.min(index_value(DROP_NEWEST_CAPACITY)) * 1000 + index_value(i);
-            assert_eq!(
-                out.get(),
-                expected,
-                "drop_newest instance {i} wrong under a wide wave (iter {it})"
-            );
-        }
-    }
-}
-
-// NOTE: sample_latest is a synchronous latest-value pass-through, so its derived
-// cell rides the wave. Genuine wave-parallel output test.
-#[test]
-fn backpressure_sample_latest_wide_parallel_wave_correct() {
-    let _serial = scheduler_test_serial();
-    let sources: Vec<Cell<i64, _>> = (0..WIDE).map(|_| Cell::new(0i64)).collect();
-    let outs: Vec<_> = sources
-        .iter()
-        .map(|s| s.clone().sample_latest().materialize())
-        .collect();
-
-    for it in 1..=STRUCTURAL_ITERS {
-        batch(|| {
-            for (i, s) in sources.iter().enumerate() {
-                s.set(it * 1000 + index_value(i));
-            }
-        });
-        for (i, out) in outs.iter().enumerate() {
-            assert_eq!(
-                out.get(),
-                it * 1000 + index_value(i),
-                "sample_latest instance {i} wrong under a wide wave (iter {it})"
-            );
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Structural operators
 // ---------------------------------------------------------------------------
 
@@ -619,49 +518,4 @@ fn retry_wide_parallel_wave_value_passthrough() {
             );
         }
     }
-}
-
-// NOTE: `parallel()` fans OUT to its own subscribers via rayon directly, inside
-// the source op — it bypasses the scheduler queue for its fan-out. Driving WIDE
-// independent sources in one batch makes a wide height-0 wave (itself on rayon)
-// whose ops each run parallel's nested rayon fan-out: rayon-within-rayon. This
-// checks that nested parallel dispatch delivers each source's value to its own
-// subscriber intact, with no cross-instance leak. Not a torn-value candidate
-// (single input, per-instance subscriber set).
-#[test]
-fn parallel_wide_parallel_input_wave_correct() {
-    let _serial = scheduler_test_serial();
-    let sources: Vec<Cell<i64, _>> = (0..WIDE).map(|_| Cell::new(0i64)).collect();
-    let cells: Vec<_> = sources.iter().map(hyphae::ParallelExt::parallel).collect();
-
-    let slots: Vec<Arc<AtomicI64>> = (0..WIDE)
-        .map(|_| Arc::new(AtomicI64::new(i64::MIN)))
-        .collect();
-    let mut guards = Vec::new();
-    for (cell, slot) in cells.iter().zip(&slots) {
-        let slot = slot.clone();
-        guards.push(cell.subscribe(move |sig| {
-            if let Signal::Value(v) = sig {
-                slot.store(**v, Ordering::SeqCst);
-            }
-        }));
-    }
-
-    for it in 1..=STRUCTURAL_ITERS {
-        batch(|| {
-            for (i, s) in sources.iter().enumerate() {
-                s.set(it * 1000 + index_value(i));
-            }
-        });
-        // parallel's fan-out is synchronous within the wave op, so all slots
-        // are settled by the time the outermost same-thread batch returns.
-        for (i, slot) in slots.iter().enumerate() {
-            assert_eq!(
-                slot.load(Ordering::SeqCst),
-                it * 1000 + index_value(i),
-                "parallel instance {i} delivered a wrong value under a wide wave (iter {it})"
-            );
-        }
-    }
-    drop(guards);
 }

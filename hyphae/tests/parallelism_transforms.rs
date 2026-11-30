@@ -1,7 +1,7 @@
 //! Wave-parallel regression harness for hyphae's single-input transform
 //! operators.
 //!
-//! hyphae's opt-in `scheduler` feature defers `batch(|| ...)` notifies into a
+//! hyphae's scheduler defers `batch(|| ...)` notifies into a
 //! height-ordered queue and, once a height's wave reaches
 //! `PARALLEL_WAVE_THRESHOLD` (8) ops, dispatches that whole wave across rayon
 //! IN PARALLEL. This file pins down two properties of the single-input
@@ -39,19 +39,17 @@
 //! concurrently with itself — assertions the reorder bug currently breaks.
 //! These are the regression sentinels: they go green when the parallel wave is
 //! made event-order-safe for `no_coalesce` subgraphs.
-#![cfg(feature = "scheduler")]
 use std::sync::{
     Arc,
     atomic::{AtomicI64, AtomicUsize, Ordering},
 };
-
-use parking_lot::Mutex;
 
 use hyphae::{
     Cell, CellImmutable, CellMutable, DedupedExt, DistinctExt, DistinctUntilChangedByExt,
     FilterExt, Gettable, MapErrExt, MapExt, MapOkExt, Materialize, Mutable, ScanExt, Signal,
     StateTransitionExt, TapExt, TryMapExt, Watchable, batch, scheduler::no_coalesce,
 };
+use parking_lot::Mutex;
 
 /// The scheduler's tick queue is a single process-wide structure, so tests
 /// that exercise `batch()` would interfere when `cargo test` runs this file's
@@ -63,7 +61,7 @@ fn scheduler_test_serial() -> parking_lot::MutexGuard<'static, ()> {
     // Force the wave-parallel drain path at test width: production defaults
     // the group threshold high (waves stay sequential at rest), so parallelism
     // tests must lower it to actually exercise concurrent same-height groups.
-    hyphae::scheduler::set_wave_threshold_for_test(4);
+    hyphae::scheduler::set_wave_threshold(4);
     SCHEDULER_TEST_LOCK.lock()
 }
 

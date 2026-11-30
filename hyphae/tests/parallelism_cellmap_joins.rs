@@ -25,12 +25,8 @@
 //! Every iteration sets a fresh, exactly-known value on both sides of every
 //! pair, so the correct settled output is computable and checked strictly — a
 //! torn survivor fails the assert.
-#![cfg(feature = "scheduler")]
 
-use hyphae::{
-    CellMap, MapQuery, batch,
-    traits::{LeftJoinExt, LeftSemiJoinExt, MultiLeftJoinExt},
-};
+use hyphae::{CellMap, LeftJoinExt, LeftSemiJoinExt, MapQuery, MultiLeftJoinExt, batch};
 
 const PAIRS: usize = 8;
 const ITERATIONS: i64 = 3_000;
@@ -48,7 +44,7 @@ fn scheduler_test_serial() -> std::sync::MutexGuard<'static, ()> {
     // Force the wave-parallel drain path at test width: production defaults
     // the group threshold high (waves stay sequential at rest), so parallelism
     // tests must lower it to actually exercise concurrent same-height groups.
-    hyphae::scheduler::set_wave_threshold_for_test(4);
+    hyphae::scheduler::set_wave_threshold(4);
     SCHEDULER_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

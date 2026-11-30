@@ -4,9 +4,10 @@ use std::{
     env,
     hint::black_box,
     sync::{
-        Arc,
+        Arc, Barrier,
         atomic::{AtomicU64, Ordering},
     },
+    thread,
     time::{Duration, Instant},
 };
 
@@ -92,7 +93,7 @@ fn percentile(samples: &mut [Duration], numerator: usize) -> u128 {
         .saturating_sub(1)
         .saturating_mul(numerator)
         .checked_div(100)
-        .map_or(0, |value| value);
+        .unwrap_or(0);
     samples.get(index).map_or(0, Duration::as_nanos)
 }
 
@@ -105,7 +106,7 @@ fn raw_ns(samples: &[Duration]) -> String {
 }
 
 fn usize_to_u64(value: usize) -> u64 {
-    u64::try_from(value).map_or(u64::MAX, |converted| converted)
+    u64::try_from(value).unwrap_or(u64::MAX)
 }
 
 fn report(workload: &str, phase: &str, size: usize, samples: &[Duration]) {
@@ -217,7 +218,7 @@ fn wide_diamond(cfg: &Config) -> Samples {
         let offsets = n
             .wrapping_mul(n.saturating_sub(1))
             .checked_div(2)
-            .map_or(0, |value| value);
+            .unwrap_or(0);
         assert_eq!(output, n.wrapping_mul(input).wrapping_add(offsets));
         assert_eq!(
             solves.load(Ordering::Relaxed),
@@ -374,6 +375,70 @@ fn project_cell_churn(cfg: &Config) -> Samples {
     samples
 }
 
+fn deferred_write(cfg: &Config) -> Samples {
+    let mut samples = Samples::default();
+    for iteration in 0..cfg.iterations {
+        let start = Instant::now();
+        let sources: Vec<_> = (0..cfg.size).map(|_| Cell::new(0_u64)).collect();
+        let mapped: Vec<_> = sources
+            .iter()
+            .map(|source| {
+                source
+                    .clone()
+                    .map(|value| value.wrapping_add(1))
+                    .materialize()
+            })
+            .collect();
+        let hits = Arc::new(AtomicU64::new(0));
+        let guards: Vec<_> = mapped
+            .iter()
+            .map(|cell| {
+                let hit_counter = hits.clone();
+                cell.subscribe(move |signal| {
+                    if matches!(signal, Signal::Value(_)) {
+                        hit_counter.fetch_add(1, Ordering::Relaxed);
+                    }
+                })
+            })
+            .collect();
+        hits.store(0, Ordering::Relaxed);
+        let opened = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let (holder_opened, holder_release) = (opened.clone(), release.clone());
+        let holder = thread::spawn(move || {
+            batch(|| {
+                holder_opened.wait();
+                holder_release.wait();
+            });
+        });
+        opened.wait();
+        samples.setup.push(start.elapsed());
+
+        let input = usize_to_u64(iteration).wrapping_add(1);
+        let start = Instant::now();
+        for source in &sources {
+            source.set(input);
+            black_box(source.get());
+        }
+        samples.operation.push(start.elapsed());
+
+        let start = Instant::now();
+        release.wait();
+        if holder.join().is_err() {
+            return samples;
+        }
+        assert_eq!(hits.load(Ordering::Relaxed), usize_to_u64(cfg.size));
+        for cell in &mapped {
+            assert_eq!(cell.get(), input.wrapping_add(1));
+        }
+        drop(guards);
+        drop(mapped);
+        drop(sources);
+        samples.teardown.push(start.elapsed());
+    }
+    samples
+}
+
 fn selected(cfg: &Config, name: &str) -> bool {
     cfg.workload == "all" || cfg.workload == name
 }
@@ -383,18 +448,19 @@ fn main() -> Result<(), String> {
         Command::Run(cfg) => cfg,
         Command::Help => {
             println!(
-                "usage: runtime_baseline [--workload all|lifecycle|deep_chain|wide_diamond|event_no_coalesce|source_fanout|project_cell_churn] [--size N] [--iterations N] [--warmup N]"
+                "usage: runtime_baseline [--workload all|lifecycle|deep_chain|wide_diamond|event_no_coalesce|source_fanout|project_cell_churn|deferred_write] [--size N] [--iterations N] [--warmup N]"
             );
             return Ok(());
         }
     };
-    let workloads: [(&str, fn(&Config) -> Samples); 6] = [
+    let workloads: [(&str, fn(&Config) -> Samples); 7] = [
         ("lifecycle", lifecycle),
         ("deep_chain", deep_chain),
         ("wide_diamond", wide_diamond),
         ("event_no_coalesce", event_no_coalesce),
         ("source_fanout", source_fanout),
         ("project_cell_churn", project_cell_churn),
+        ("deferred_write", deferred_write),
     ];
     let mut matched = false;
     for (name, run) in workloads {

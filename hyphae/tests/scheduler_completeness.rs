@@ -18,9 +18,7 @@
 //!   concurrent wave execution than counting arrivals.
 //! - No `batch()` call — including a "joiner" that isn't the drainer for its
 //!   active window — ever gets stuck waiting forever.
-#![cfg(feature = "scheduler")]
 
-use parking_lot::Mutex;
 use std::{
     sync::{
         Arc,
@@ -34,6 +32,7 @@ use hyphae::{
     Cell, CellMutable, MapExt, Materialize, Mutable, Signal, Watchable, batch, join_vec,
     scheduler::no_coalesce,
 };
+use parking_lot::Mutex;
 
 /// The scheduler's tick queue is a single process-wide structure (see
 /// `hyphae::scheduler`'s cross-thread docs), so tests that exercise `batch()`
@@ -51,7 +50,7 @@ fn scheduler_test_serial() -> parking_lot::MutexGuard<'static, ()> {
     // Force the wave-parallel drain path at test width: production defaults
     // the group threshold high (waves stay sequential at rest), so parallelism
     // tests must lower it to actually exercise concurrent same-height groups.
-    hyphae::scheduler::set_wave_threshold_for_test(4);
+    hyphae::scheduler::set_wave_threshold(4);
     SCHEDULER_TEST_LOCK.lock()
 }
 

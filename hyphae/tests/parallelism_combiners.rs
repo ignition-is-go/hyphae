@@ -40,19 +40,17 @@
 //!   switched-in inner's, the result settles STALE. Expected to FAIL
 //!   (stale-inner survivor), though the window is narrow — the generation gate
 //!   plus seq-ordering catches most interleavings.
-#![cfg(feature = "scheduler")]
 
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
 
-use parking_lot::Mutex;
-
 use hyphae::{
     Cell, Gettable, Materialize, MergeExt, MergeMapExt, Mutable, Signal, SwitchMapExt, Watchable,
     batch, scheduler::no_coalesce,
 };
+use parking_lot::Mutex;
 
 /// Width of every wave. Must be >= `PARALLEL_WAVE_THRESHOLD` (8) so the drain
 /// dispatches across rayon; `2 * WIDTH` height-0 ops per batch clears it twice
@@ -75,7 +73,7 @@ fn scheduler_test_serial() -> std::sync::MutexGuard<'static, ()> {
     // Force the wave-parallel drain path at test width: production defaults
     // the group threshold high (waves stay sequential at rest), so parallelism
     // tests must lower it to actually exercise concurrent same-height groups.
-    hyphae::scheduler::set_wave_threshold_for_test(4);
+    hyphae::scheduler::set_wave_threshold(4);
     SCHEDULER_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -270,7 +268,7 @@ fn concurrent_switch_map_latest_inner_wins_same_height() {
             // as the selector, so selector-set and old-inner-set collide in one
             // wave. The old inner is the current inner until `sel` flips to 1.
             let old = old_src.clone().lock();
-            let new = new_src.clone().lock();
+            let new = new_src.lock();
             let result = sel
                 .clone()
                 .switch_map(move |&selector| {

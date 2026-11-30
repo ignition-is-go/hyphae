@@ -9,7 +9,6 @@
 //! drainer) and never try to open/drain a second window from under the
 //! drainer's feet — which would either deadlock on `TICK` or strand the
 //! reentrant work.
-#![cfg(feature = "scheduler")]
 
 use std::sync::{
     Arc,
@@ -30,7 +29,7 @@ fn scheduler_test_serial() -> parking_lot::MutexGuard<'static, ()> {
     // Force the wave-parallel drain path at test width: production defaults
     // the group threshold high (waves stay sequential at rest), so parallelism
     // tests must lower it to actually exercise concurrent same-height groups.
-    hyphae::scheduler::set_wave_threshold_for_test(4);
+    hyphae::scheduler::set_wave_threshold(4);
     SCHEDULER_TEST_LOCK.lock()
 }
 

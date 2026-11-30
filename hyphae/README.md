@@ -124,7 +124,7 @@ Materialize once and clone that `CellMap` when several consumers should share
 one installation.
 
 ```rust
-use hyphae::{CellMap, MapQuery, traits::{InnerJoinExt, MapValuesExt}};
+use hyphae::{CellMap, InnerJoinExt, MapQuery, MapValuesExt};
 
 let users = CellMap::<String, &'static str>::new();
 let scores = CellMap::<String, i32>::new();
@@ -154,10 +154,9 @@ deterministic by logical input/emission ordinal and synchronously settled before
 the initiating source mutation returns. Hash-map and initial-snapshot iteration
 order are not API contracts.
 
-With the `scheduler` feature on native targets, eligible expensive join regions
-adaptively use Hyphae's shared dedicated Rayon pool. Builds without `scheduler`
-and wasm execute sequentially. `HYPHAE_WORKER_THREADS=0` disables the native
-pool; `HYPHAE_WAVE_THREADS` remains a compatibility fallback.
+On native targets, eligible expensive join regions adaptively use Hyphae's
+shared dedicated Rayon pool. Wasm executes them sequentially. `HYPHAE_WORKER_THREADS=0` disables the native
+pool.
 
 ## Async Support
 
@@ -183,23 +182,148 @@ nothing per cell and ~1% on the hot path:
   sampling profilers resolve them as distinct frames instead of one folded
   symbol.
 - Each fanout emits a `tracing` span (`hyphae.fanout`) tagged with the cell's
-  `id` and `name` (set names with `Cell::with_name`). hyphae only emits spans;
+  `id`. hyphae only emits spans;
   the application attaches the subscriber (`tracing-flame`, `tracing-tracy`, …).
 - `hyphae::profiling::pass` / `take_report` tally per-cell re-fires inside a
   measured propagation pass.
 
-Pair-producing inner joins maintain row deltas by default: changing one right
-row visits only its matching left rows, not every unchanged right row in the
-same bucket. A profiling-enabled process can set `HYPHAE_PAIR_JOIN_DELTA=0`
-before constructing queries to select the previous bucket-recompute strategy
-as a measurement control. The setting is read once; builds without `profiling`
-always use incremental pair maintenance. This does not change the public query
-API. Clone-work regression tests are algorithmic checks, not application
-speedup measurements.
+Pair-producing inner joins maintain row deltas: changing one right row visits
+only its matching left rows, not every unchanged right row in the same bucket.
 
 For live-cell counts and memory attribution, use a heap profiler
 (jemalloc/`jeprof`, or `pprof`) rather than an in-process registry. See
 [`docs/profiling.md`](docs/profiling.md).
+
+## Migrating to Hyphae 4.0
+
+Hyphae 4.0 removes API that did nothing or had no users, gives every public
+item one import path, changes when some map writes are delivered, and adds
+scheduling domains. Work through the list below; each item says what to change
+and what to watch for.
+
+### Expect contained panics in a shared drain
+
+A subscriber or operator that panics while another thread's `batch` close
+drains its write no longer unwinds into that unrelated `batch`. The drain logs
+the panic at error level, fails the subscriber's child domain if it has one,
+and goes on. A `batch` still resumes the panic of a drain that ran only its own
+writes, and an unbatched `set` still panics in its own synchronous cascade. If
+you relied on catching another component's panic around your own `batch`,
+watch the `hyphae` error log or the subscriber's `Domain::failure` instead.
+
+### Remove calls to deleted API
+
+| Removed | Replacement |
+| --- | --- |
+| `Cell::with_name`, `CellMap::with_name`, `Source::with_name` | Delete the call. Cells no longer store a name; the `hyphae.fanout` profiling span carries `cell.id`. |
+| `BackpressureExt::drop_oldest`, `BackpressureExt::sample_latest` | Delete the call. Both returned their input unchanged. |
+| `BackpressureExt::drop_newest` and the `BackpressureExt` trait | None. |
+| `FirstExt::first` | `take(1)`. |
+| `Clock`, `MonotonicClock`, `Tick`, `TickGuard`, `TickSource`, `IntervalTickSource` | None. Use `interval_source` for a periodic tick. |
+| `BoundedInput`, `OverflowPolicy`, `BoundedInputMetrics` | None. Write to a `Cell` or `Source` from the producer. |
+| `BoundedOutput` | None. Subscribe and send each value into a channel you own. |
+| `AsyncWatchableExt::to_stream_bounded` | `to_stream`. |
+| `NestedMap::lookup_parent` | None. |
+| `NestedMap::subscribe_parent` | `NestedMap::subscribe_grouped`, ignoring other parent keys. |
+| `interval_precise`, `interval_precise_source` | `interval`, `interval_source`. Every timer runs on the same deadline reactor. |
+| `interval_precise_with_elapsed`, `interval_precise_with_elapsed_source` | `interval_with_elapsed`, `interval_with_elapsed_source`. |
+| `ParallelCell`, `ParallelExt::parallel` | Delete the call. Wide fan-out already runs on the scheduler's worker pool. |
+| `DepNode::name`, `display_name`, `dependency_count`, `has_dependencies`, `dependency_tree`, `print_dependency_tree` | None. `DepNode` is now sealed and hidden; it is not an extension point. |
+| `SubscriptionGuard::source`, `Cell::notify`, `Cell::own_keyed` | None; they are crate-private. |
+| `scheduler::set_wave_threshold_for_test` | `scheduler::set_wave_threshold`, now documented and supported. |
+| The `scheduler` Cargo feature | Delete it from `features = [...]`. The scheduler is always compiled. |
+| `HYPHAE_WAVE_THREADS` | `HYPHAE_WORKER_THREADS`. |
+| `HYPHAE_PAIR_JOIN_DELTA` | None. Pair joins always maintain row deltas. |
+
+```rust
+// 3.x
+let tick = interval_precise_source(Duration::from_micros(4167));
+let status = Cell::new(Status::Idle).with_name("status");
+
+// 4.0
+let tick = interval_source(Duration::from_micros(4167));
+let status = Cell::new(Status::Idle);
+```
+
+Plan, pipeline and join-region structs such as `LeftJoinPlan`,
+`MapValuesPlan`, `JoinRegion` and `JCons` are no longer exported. Operators
+still return them, and their methods still work on the returned value, but code
+cannot name them. Write `impl MapQuery` or `impl Materialize` where a signature
+needs the type.
+
+### Import every item from the crate root
+
+Each public item now has one path. The `traits`, `operators` and `collections`
+modules and the per-type modules (`cell`, `cell_map`, `cell_set`, `signal`,
+`pipeline`, `map_query`, `source`, `subscription`, `nested_map`,
+`constructors`, `async_support`) are private. Import their items from the
+crate root.
+
+| 3.x path | 4.0 path |
+| --- | --- |
+| `hyphae::cell::WeakCell` | `hyphae::WeakCell` |
+| `hyphae::cell_map::MapWrite` | `hyphae::MapWrite` |
+| `hyphae::pipeline::PipelineSeed` | `hyphae::PipelineSeed` |
+| `hyphae::traits::CellValue`, `hyphae::traits::InnerJoinExt`, and every other `hyphae::traits::*` item | `hyphae::CellValue`, `hyphae::InnerJoinExt`, ... |
+| `hyphae::signal::Signal` and every other item of a per-type module | `hyphae::Signal`, ... |
+| `hyphae::scheduler::domain::Domain`, `hyphae::scheduler::domain::DomainError` | `hyphae::scheduler::Domain`, `hyphae::scheduler::DomainError` |
+| `hyphae::scheduler::batch` | `hyphae::batch` |
+
+`scheduler` is the one public module for general use. It holds `Domain`,
+`DomainError`, `no_coalesce` and `set_wave_threshold`. The feature-gated
+`profiling` and `region_calibration` modules stay as they are.
+
+```rust
+// 3.x
+use hyphae::{cell::WeakCell, scheduler::domain::Domain, traits::CellValue};
+
+// 4.0
+use hyphae::{CellValue, WeakCell, scheduler::Domain};
+```
+
+### Check code that depends on delivery timing
+
+- **Map diffs can arrive batched.** Adjacent row writes a batch makes to one
+  map may be delivered as one `MapDiff::Batch` instead of separate diffs.
+  Handle `MapDiff::Batch` wherever you match on `MapDiff`.
+- **Each key's diffs arrive in store order, across threads.** A batch that
+  writes a key another thread's open batch has also written is delivered when
+  that batch closes, not when its own `batch` call returns. An unbatched write
+  that follows another thread's delivery to the same key may return before it
+  is delivered. Wait on the cell or call `Domain::flush` instead of assuming a
+  write has propagated when it returns.
+- **`switch_map` keeps its inner for an equal outer value.** It no longer calls
+  its closure or re-emits when the outer value equals the one the current inner
+  was built from. A completed or errored inner is still rebuilt.
+- **`batch` is always available.** Default-feature builds now contain the
+  scheduler, and join regions may run on the worker pool.
+
+### Expect two-join plans to fail stop after a panic
+
+A panic in a callback of two consecutive key-preserving left joins now poisons
+the materialized query, as it already did for three or more joins. The failed
+write publishes none of its changes, and every later write to any root of that
+query panics with `"hyphae join region is poisoned after a prior callback
+panic"`. In 3.x the plan kept running on the state the panic left behind.
+Rebuild the query after a callback panic.
+
+### Adopt scheduling domains where you need isolation
+
+Programs that never create a `scheduler::Domain` behave as before: every cell
+is a root cell. Child domains add rules that panic when broken:
+
+- A child may depend on a root cell; a root cell may not depend on a child, and
+  siblings may not depend on each other. Use `Cell::try_own` to get a
+  `DomainError` instead of a panic.
+- A write from one domain's propagation to another domain's cell, including a
+  `CellMap`, panics with `DomainError::CrossDomainWrite`. Cross with
+  `Domain::hand_off` instead.
+- Entering root or a sibling from a child's wave panics with
+  `DomainError::EnterAgainstFlow`.
+
+Upgrading from Hyphae 2.x? Read
+[Migrating to Hyphae 3.0](https://github.com/ignition-is-go/hyphae/blob/main/docs/migrating-to-v3.md)
+first.
 
 ## License
 

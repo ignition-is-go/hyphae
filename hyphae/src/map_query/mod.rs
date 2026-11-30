@@ -1,44 +1,4 @@
 //! Uncompiled, statically typed reactive-map operation chains.
-//!
-//! A [`MapQuery`] is a consuming recipe whose associated [`MapQuery::Key`] and
-//! [`MapQuery::Value`] types describe its output. Joins, semantic projections,
-//! and selections compose without an intermediate observable [`CellMap`].
-//! [`MapQuery::materialize`] is the sole observation boundary: it compiles the
-//! concrete plan, registers each interned physical root before activation, and
-//! returns a cached, subscribable output map.
-//!
-//! Operator plans and kernels remain statically typed. Runtime diff edges use a
-//! fixed erased callback shape so a downstream continuation cannot recursively
-//! multiply the concrete types of every upstream branch. Recognized
-//! key-preserving and fluent left-join regions still fuse; rekeys and unsupported
-//! algebra shapes remain physical boundaries.
-//!
-//! # Closure and publication contract
-//!
-//! Query closures must be deterministic, externally side-effect-free, and
-//! nonblocking. The runtime may invoke them repeatedly or concurrently;
-//! invocation count, order, and thread are not API guarantees. Output diffs
-//! are merged and published deterministically and synchronously: the initiating
-//! source mutation does not return before query publication and its synchronous
-//! subscribers settle.
-//!
-//! [`ReactiveMap`](crate::traits::ReactiveMap) exposes [`MapDiff`] values, not
-//! scalar `Signal` completion/error terminals. Completion/error ordering is
-//! therefore not applicable to the current map-query surface.
-//!
-//! # Panic and teardown contract
-//!
-//! A panic during one application of a coordinated promoted `JoinRegion` joins
-//! sibling workers, publishes none of that failed region application's changes,
-//! clears queued/reentrant region work, and poisons all physical roots in the
-//! materialized query cohort. A later root callback panics with
-//! `"hyphae join region is poisoned after a prior callback panic"`.
-//! This fail-stop boundary does **not** roll back the source mutation, output or
-//! subscriber work published before the callback, subscriber side effects, or
-//! ordinary callbacks outside a promoted region.
-//!
-//! The materialized output owns the installed root guards while the final sink
-//! holds the output weakly. Dropping the output tears down the installation.
 
 use std::{hash::Hash, marker::PhantomData, sync::Arc};
 
@@ -220,6 +180,47 @@ where
 /// every emission. To share work across consumers, materialize once into a
 /// [`CellMap`] (which IS `Clone` — the clone is an `Arc` bump referencing
 /// the same multicast cache) and then clone the cell map.
+///
+/// A [`MapQuery`] is a consuming recipe whose associated [`MapQuery::Key`] and
+/// [`MapQuery::Value`] types describe its output. Joins, semantic projections,
+/// and selections compose without an intermediate observable [`CellMap`].
+/// [`MapQuery::materialize`] is the sole observation boundary: it compiles the
+/// concrete plan, registers each interned physical root before activation, and
+/// returns a cached, subscribable output map.
+///
+/// Operator plans and kernels remain statically typed. Runtime diff edges use a
+/// fixed erased callback shape so a downstream continuation cannot recursively
+/// multiply the concrete types of every upstream branch. Recognized
+/// key-preserving and fluent left-join regions still fuse; rekeys and unsupported
+/// algebra shapes remain physical boundaries.
+///
+/// # Closure and publication contract
+///
+/// Query closures must be deterministic, externally side-effect-free, and
+/// nonblocking. The runtime may invoke them repeatedly or concurrently;
+/// invocation count, order, and thread are not API guarantees. Output diffs
+/// are merged and published deterministically and synchronously: the initiating
+/// source mutation does not return before query publication and its synchronous
+/// subscribers settle.
+///
+/// [`ReactiveMap`](crate::traits::ReactiveMap) exposes [`MapDiff`] values, not
+/// scalar `Signal` completion/error terminals. Completion/error ordering is
+/// therefore not applicable to the current map-query surface.
+///
+/// # Panic and teardown contract
+///
+/// A panic during one application of a coordinated join, either a promoted
+/// `JoinRegion` or two consecutive key-preserving left joins, joins sibling
+/// workers, publishes none of that failed application's changes, clears
+/// queued/reentrant region work, and poisons all physical roots in the
+/// materialized query cohort. A later root callback panics with
+/// `"hyphae join region is poisoned after a prior callback panic"`.
+/// This fail-stop boundary does **not** roll back the source mutation, output or
+/// subscriber work published before the callback, subscriber side effects, or
+/// ordinary callbacks outside a promoted region.
+///
+/// The materialized output owns the installed root guards while the final sink
+/// holds the output weakly. Dropping the output tears down the installation.
 #[allow(private_bounds)]
 pub trait MapQuery: CompileQuery<Self::Key, Self::Value> + properties::PlanProperties {
     /// Key produced by this query plan.
@@ -234,7 +235,6 @@ pub trait MapQuery: CompileQuery<Self::Key, Self::Value> + properties::PlanPrope
     /// on a materialized map, never on a plan. The returned map owns all root
     /// guards; dropping it tears the installation down. Publication caused by
     /// a source mutation is synchronously settled before that mutation returns.
-    #[track_caller]
     fn materialize(self) -> CellMap<Self::Key, Self::Value, CellImmutable> {
         let output = CellMap::<Self::Key, Self::Value, CellMutable>::new();
         let weak = Arc::downgrade(&output.inner);

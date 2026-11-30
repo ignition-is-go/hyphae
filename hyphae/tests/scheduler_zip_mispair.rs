@@ -11,7 +11,6 @@
 //! exactly-known value on each side of every pair, so correct pairing is
 //! computable and checked strictly; a single mis-pair desyncs the indices and
 //! every later iteration's assert fails.
-#![cfg(feature = "scheduler")]
 
 use hyphae::{Cell, Gettable, Materialize, Mutable, ZipExt, batch};
 
@@ -21,7 +20,7 @@ const ITERATIONS: i64 = 3_000;
 #[test]
 fn concurrent_zips_never_mispair_the_two_streams() {
     // Force the parallel drain path: production defaults the wave threshold high.
-    hyphae::scheduler::set_wave_threshold_for_test(4);
+    hyphae::scheduler::set_wave_threshold(4);
     let mut lefts = Vec::new();
     let mut rights = Vec::new();
     let mut outputs = Vec::new();

@@ -11,16 +11,14 @@
 //! shares one drain. Assertions run after every thread has joined, so the
 //! scheduler is quiescent (the last batch to close at depth 0 drains to
 //! completion) and every graph is fully settled.
-#![cfg(feature = "scheduler")]
 
 use std::{sync::Arc, thread};
-
-use parking_lot::Mutex;
 
 use hyphae::{
     Cell, CellMutable, JoinExt, MapExt, Materialize, Mutable, Signal, Watchable, batch,
     scheduler::no_coalesce,
 };
+use parking_lot::Mutex;
 
 const THREADS: usize = 8;
 const ITERS: i64 = 4_000;
@@ -30,7 +28,7 @@ fn scheduler_test_serial() -> std::sync::MutexGuard<'static, ()> {
     // Force the wave-parallel drain path at test width: production defaults
     // the group threshold high (waves stay sequential at rest), so parallelism
     // tests must lower it to actually exercise concurrent same-height groups.
-    hyphae::scheduler::set_wave_threshold_for_test(4);
+    hyphae::scheduler::set_wave_threshold(4);
     SCHEDULER_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

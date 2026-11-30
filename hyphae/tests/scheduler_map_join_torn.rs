@@ -16,9 +16,8 @@
 //! iteration sets a fresh, exactly-known value on both sides of every pair, so
 //! the correct settled output is computable and checked strictly — a torn
 //! survivor (new value on one side, stale on the other) fails the assert.
-#![cfg(feature = "scheduler")]
 
-use hyphae::{CellMap, MapQuery, batch, traits::InnerJoinExt};
+use hyphae::{CellMap, InnerJoinExt, MapQuery, batch};
 
 const PAIRS: usize = 8;
 const ITERATIONS: i64 = 3_000;
@@ -26,7 +25,7 @@ const ITERATIONS: i64 = 3_000;
 #[test]
 fn concurrent_inner_joins_never_settle_on_a_torn_value() {
     // Force the parallel drain path: production defaults the wave threshold high.
-    hyphae::scheduler::set_wave_threshold_for_test(4);
+    hyphae::scheduler::set_wave_threshold(4);
     let mut lefts = Vec::new();
     let mut rights = Vec::new();
     let mut outputs = Vec::new();

@@ -9,9 +9,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use hyphae::{
-    CellImmutable, CellMap, Gettable, MapDiff, MapQuery, pipeline::Materialize, traits::LeftJoinExt,
-};
+use hyphae::{CellImmutable, CellMap, Gettable, LeftJoinExt, MapDiff, MapQuery, Materialize};
 
 pub const APPLICATION_ROWS: u64 = 10_000;
 /// Frozen batch sizes bracketing the four-stage region's exit and enter costs.
