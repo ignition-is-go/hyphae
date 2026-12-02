@@ -82,6 +82,13 @@
 //! today depends on (there was no cross-thread coordination to depend on
 //! before this).
 //!
+//! A root flush ([`Domain::flush`] on root) waits for the ops queued before
+//! it, not for the queue to empty, which writers on other threads can keep
+//! from ever happening. It asks the drain to hold every op enqueued from
+//! outside the drain in a second queue until the first runs dry, then swaps
+//! the two. Ops a wave enqueues still join the first queue, so the dry point
+//! comes once the flush's work and everything it propagated to has run.
+//!
 //! # Scheduling domains
 //!
 //! "Process-wide" above describes the **root domain**, which holds every cell
@@ -508,6 +515,16 @@ struct SharedTick {
     /// popped while this is false belongs to the drainer's batch and is
     /// resumed there; any other is reported and contained (see [`drain`]).
     foreign: bool,
+    /// Writes made outside the drain while a root flush waits for `ready`
+    /// to run dry (see [`flush_root`]). They take `ready`'s place when it
+    /// does, so the flush waits only for work queued before it. Always empty
+    /// while `flushes_requested == flushes_passed`.
+    later: ReadyQueue,
+    /// How many times a root flush has asked for `ready` to run dry with
+    /// writes made outside the drain held in `later`, and how many of those
+    /// dry points the drain has reached.
+    flushes_requested: u64,
+    flushes_passed: u64,
 }
 
 impl SharedTick {
@@ -516,6 +533,9 @@ impl SharedTick {
             ready: ReadyQueue::new(),
             groups: Groups::default(),
             foreign: true,
+            later: ReadyQueue::new(),
+            flushes_requested: 0,
+            flushes_passed: 0,
         }
     }
 
@@ -547,7 +567,24 @@ impl SharedTick {
         coalesce: bool,
         run: Box<dyn FnOnce() + Send>,
     ) -> Option<PendingRun> {
+        // Only the root tick is flushed this way, so a write made inside the
+        // drain is one a root wave made.
+        if self.flushes_requested != self.flushes_passed && !in_wave_of(domain::ROOT_ID) {
+            return self.later.enqueue(id, height, coalesce, run);
+        }
         self.ready.enqueue(id, height, coalesce, run)
+    }
+
+    /// At a dry point of `ready`, pass the oldest flush still waiting for
+    /// one: the writes it held back become the queue. False when no flush is
+    /// waiting.
+    const fn pass_flush(&mut self) -> bool {
+        if self.flushes_requested == self.flushes_passed {
+            return false;
+        }
+        self.flushes_passed = self.flushes_passed.saturating_add(1);
+        std::mem::swap(&mut self.ready, &mut self.later);
+        true
     }
 
     /// Move every op at the current minimum height into `wave`, **grouped by
@@ -651,8 +688,8 @@ impl TickState {
     }
 }
 
-/// Signalled whenever the root drain is released, for a thread waiting in
-/// [`quiesce`] for the root tick to go quiet.
+/// Signalled whenever the root drain is released or passes a root flush's dry
+/// point, for a thread waiting in [`quiesce`] or [`flush_root`].
 static TICK_RELEASED: Condvar = Condvar::new();
 
 /// One domain's tick: the root tick is the process-wide static, a child's is a
@@ -996,7 +1033,12 @@ fn drain_waves_into(
                 tick.released.notify_all();
                 return first_panic;
             }
-            if guard.pop_min_height_into(wave) {
+            let mut popped = guard.pop_min_height_into(wave);
+            while !popped && guard.pass_flush() {
+                tick.released.notify_all();
+                popped = guard.pop_min_height_into(wave);
+            }
+            if popped {
                 let owned = !guard.foreign;
                 drop(guard);
                 owned
@@ -1249,6 +1291,46 @@ fn finish_delivering(domain: Option<&Arc<DomainInner>>, writer: &Arc<Writer>) {
     if claimed_drain {
         // A panic in the drain has been reported; nobody here resumes it.
         drop(drain(domain));
+    }
+}
+
+/// Block until every op queued on the root tick before the call, or running
+/// in its drain, has run, and so has everything those ops queued in turn.
+/// Drains on this thread whenever no other thread is draining.
+///
+/// Unlike [`quiesce`] this does not wait for the tick to go idle, which a
+/// steady stream of writes from other threads can keep from ever happening.
+/// It asks the drain to hold every write made outside the drain from now on
+/// in [`SharedTick::later`] until `ready` runs dry, and waits for that dry
+/// point. A flush that arrives while another's is pending may have its own
+/// writes held for that one, so it waits for the dry point after it.
+fn flush_root() {
+    let tick = TickRef::of(None);
+    let target = {
+        let mut guard = tick.queue.lock();
+        if !tick.state.draining(&guard) && guard.ready.is_empty() {
+            return;
+        }
+        let waiting = guard.flushes_requested != guard.flushes_passed;
+        let target = guard
+            .flushes_passed
+            .saturating_add(if waiting { 2 } else { 1 });
+        guard.flushes_requested = guard.flushes_requested.max(target);
+        target
+    };
+    loop {
+        let mut guard = tick.queue.lock();
+        if guard.flushes_passed >= target {
+            return;
+        }
+        if tick.state.draining(&guard) {
+            tick.released.wait(&mut guard);
+            continue;
+        }
+        guard.foreign = true;
+        tick.state.set_draining(&guard, true);
+        drop(guard);
+        drop(drain(None));
     }
 }
 

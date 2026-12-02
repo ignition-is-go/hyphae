@@ -950,30 +950,52 @@ impl Domain {
             .map_or(0, |domain| domain.mailbox.pending.load(Ordering::Relaxed))
     }
 
-    /// Block until this domain has applied and propagated every root write
-    /// that returned before the call, and everything else queued for its
-    /// worker by then. Returns at once for root and for a closed domain.
+    /// Block until the writes made before the call have propagated in this
+    /// domain.
     ///
-    /// The calling thread first waits for root's propagation to finish, and
-    /// runs it itself if no other thread is.
+    /// **Root.** A root write made outside a batch while another thread holds
+    /// a root batch open, or is draining root, is queued, and the write
+    /// returns before it has propagated. `flush` returns once every root
+    /// write queued before the call has run, and so has every write its
+    /// propagation made in turn. Writes other threads make after the call do
+    /// not hold it up, so a steady stream of them cannot keep it waiting. The
+    /// calling thread runs root's propagation itself when no other thread is
+    /// running it. `flush` does not wait for another thread's open batch: the
+    /// writes of a batch are made when it closes, and stay invisible until
+    /// then. It returns at once when nothing is queued.
     ///
-    /// A map or set write that follows another thread's write to the same key
-    /// is not in root's propagation until that thread's batch closes, or its
-    /// delivery returns when it wrote outside a batch. `flush` does not wait
-    /// for such a write.
+    /// **Child.** `flush` first waits until root's tick is idle, running
+    /// root's propagation itself when no other thread is, so steady root
+    /// writes from other threads can hold it up. It then waits until this
+    /// domain has applied and propagated every root write that returned before
+    /// the call, and everything else queued for its worker by then. A closed
+    /// domain skips this second wait.
+    ///
+    /// Neither waits for a map or set write that follows another thread's
+    /// write to the same key. Such a write is not in root's propagation until
+    /// that thread's batch closes, or its delivery returns when it wrote
+    /// outside a batch.
     ///
     /// # Panics
     ///
-    /// Panics if the calling thread is running any domain's propagation: the
-    /// propagation it would wait for is its own.
+    /// Panics with [`DomainError::WaitInsidePropagation`] if the calling
+    /// thread is running any domain's propagation, which it would wait for,
+    /// or, on root, if it holds a root batch open, whose writes reach root
+    /// only when the batch closes. A root propagation that a write outside a
+    /// batch runs on the writing thread is detected only once a child domain
+    /// exists, as for [`propagating`](Self::propagating).
     pub fn flush(&self) {
+        let propagating = PROPAGATING
+            .try_with(std::cell::Cell::get)
+            .is_ok_and(|from| from != OUTSIDE);
         let Some(domain) = self.inner.as_ref() else {
+            if propagating || super::in_wave_of(ROOT_ID) || super::holds_open_batch(ROOT_ID) {
+                reject(DomainError::WaitInsidePropagation);
+            }
+            super::flush_root();
             return;
         };
-        if PROPAGATING
-            .try_with(std::cell::Cell::get)
-            .is_ok_and(|from| from != OUTSIDE)
-        {
+        if propagating {
             reject(DomainError::WaitInsidePropagation);
         }
         super::quiesce(None);
@@ -1048,7 +1070,7 @@ pub enum DomainError {
     /// of another domain, or handed work from a child to root or a sibling.
     CrossDomainWrite,
     /// A thread running a propagation called a function that waits for
-    /// propagation to finish.
+    /// propagation to finish, or flushed root from inside its own root batch.
     WaitInsidePropagation,
     /// A thread running a child's propagation entered root or another child,
     /// where the cells it would create belong to a domain it cannot write.
@@ -1081,7 +1103,8 @@ impl std::fmt::Display for DomainError {
             }
             Self::WaitInsidePropagation => {
                 "`Domain::flush` cannot be called from inside a propagation, which it would wait \
-                 for"
+                 for, or on root from inside a root batch, whose writes reach root only when it \
+                 closes"
             }
         })
     }
