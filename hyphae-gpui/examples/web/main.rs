@@ -15,7 +15,22 @@ impl Render for Smoke {
     }
 }
 
+/// The web backend cannot read system fonts, and text layout panics without any.
+fn load_fonts(cx: &App) {
+    cx.text_system()
+        .add_fonts(vec![
+            include_bytes!("fonts/IBMPlexSans-Regular.ttf")
+                .as_slice()
+                .into(),
+            include_bytes!("fonts/IBMPlexSans-SemiBold.ttf")
+                .as_slice()
+                .into(),
+        ])
+        .expect("the bundled fonts load");
+}
+
 fn launch(cx: &mut App) {
+    load_fonts(cx);
     let source = Cell::new(1_u32);
     let cell = source.to_gpui_entity(cx);
     let bounds = Bounds::centered(None, size(px(480.), px(240.)), cx);
@@ -46,10 +61,12 @@ fn launch(cx: &mut App) {
             })
         },
     );
-    if window.is_err() {
-        web_sys::console::error_1(&"failed to open smoke window".into());
-        return;
-    }
+    cx.spawn(async move |_| {
+        if window.await.is_err() {
+            web_sys::console::error_1(&"failed to open smoke window".into());
+        }
+    })
+    .detach();
 
     // This browser callback is the event source. The adapter itself has no
     // timeout, frame callback, or polling loop.

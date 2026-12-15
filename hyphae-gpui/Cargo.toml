@@ -13,11 +13,11 @@ workspace = true
 
 [dependencies]
 flume.workspace = true
-gpui = { package = "gpui-unofficial", version = "=1.16.1" }
+gpui = "=0.3.0"
 hyphae = { path = "../hyphae", version = "4.0.2" }
 
 [dev-dependencies]
-gpui = { package = "gpui-unofficial", version = "=1.16.1", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 
 [package.metadata.flux]
 tasks = ["fmt", "check", "check-wasm", "build", "test", "lint", "publish"]
