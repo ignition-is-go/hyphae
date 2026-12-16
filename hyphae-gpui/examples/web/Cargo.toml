@@ -12,8 +12,8 @@ path = "main.rs"
 
 [dependencies]
 gloo-timers = "0.3"
-gpui = { package = "gpui-unofficial", version = "=1.16.1" }
-gpui_platform = { package = "gpui-platform-gpui-unofficial", version = "=1.16.1" }
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
 hyphae = { path = "../../../hyphae" }
 hyphae-gpui = { path = "../.." }
 web-sys = { version = "0.3", features = ["Document", "Window", "console"] }
